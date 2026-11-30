@@ -289,10 +289,12 @@ function ns:InitOptions()
 
 		local follow = Settings.RegisterAddOnSetting(category, ADDON .. "_autoSwitch", "autoSwitch", stitch.db,
 			Settings.VarType.Boolean, "Load the zone in view", true)
-		Settings.CreateCheckbox(category, follow, "Once the seamless map stops moving, the zone you're looking at loads underneath.")
+		Settings.CreateCheckbox(category, follow, "Once the seamless map stops moving, load the zone in view underneath (applies to Zone and Dungeon tabs only when set to Auto with no selected zone or dungeon).")
 		follow:SetValueChangedCallback(function()
 			if syncingSettings then return end
 			ns.RefreshOptions()
+			if ns.RefreshMapStage then ns.RefreshMapStage(ns.AutoZoneMap and ns.AutoZoneMap() or nil) end
+			if ns.Refresh then ns.Refresh() end
 		end)
 
 		local zoomed = Settings.RegisterAddOnSetting(category, ADDON .. "_openZoomed", "openZoomed", stitch.db,

@@ -25,14 +25,16 @@ local ROW_HEIGHTS = {
 	lgroup = 25,
 	head = 25,
 	cat = 26,
+	ports_layer = 26,
 	setting_check = 26,
 	reward = 24,
 	cstep = 26,
 	quest = 28,
 	logquest = 28,
 	dung_open = 34,
-	boss = 24,
-	boss_drop = 23,
+	boss = 27,
+	bcols = 19,
+	boss_drop = 22,
 	poi = 34,
 	result = 34,
 	note = 38,
@@ -140,6 +142,9 @@ function ns.LayerGroupState(gi)
 			if ns.IsLayerCatOn(cat.id) then on = on + 1 else off = off + 1 end
 		end
 	end
+	if D.groups[gi].id == 2 and ns.HasTransportData and ns.HasTransportData() then
+		if ns.IsLayerCatOn(ns.PORTS_LAYER_ID) then on = on + 1 else off = off + 1 end
+	end
 	return on, off, on + off
 end
 
@@ -152,6 +157,10 @@ function ns.ActiveOptionalLayerCount()
 			total = total + 1
 			if ns.IsLayerCatOn(cat.id) then count = count + 1 end
 		end
+	end
+	if ns.HasTransportData and ns.HasTransportData() then
+		total = total + 1
+		if ns.IsLayerCatOn(ns.PORTS_LAYER_ID) then count = count + 1 end
 	end
 	return count, total
 end
@@ -223,9 +232,9 @@ local function MinimalInfo()
 	return (ns.db and ns.db.minimalQuestInfo == true) == true
 end
 
-local function MakeQuestEntry(pin, _viewZone, allowAutoExpand, liveQid)
+local function MakeQuestEntry(pin, _viewZone, allowAutoExpand, liveQid, forceChain)
 	local D = ns.DATA
-	local ch = (not MinimalInfo()) and ns.ChainFor(pin) or nil
+	local ch = (forceChain ~= false and ((not MinimalInfo()) or forceChain == true)) and ns.ChainFor(pin) or nil
 	if ch and #ch.steps > 1 then
 		local starter = ch.steps[1]
 		local activePin, _, inLogPin, allDone = ns.ChainProgress(ch, starter)
@@ -336,22 +345,35 @@ local function AppendRewardsForQuest(out, questPin, indent, dim, stepNum, seen)
 	end
 end
 
-local function EmitQuestEntry(out, entry, showTrackCheck)
+local function EmitQuestEntry(out, entry, showTrackCheck, opts)
 	local D = ns.DATA
 	local wantCheck = showTrackCheck == true
+	local minimal = MinimalInfo()
 	local inGroup = IsInGroup and IsInGroup()
+	local inDungeonTab = opts and opts.inDungeonTab == true or false
+	local dungPinSet = opts and opts.dungPinSet or nil
+	local dungQidSet = opts and opts.dungQidSet or nil
 	if entry.hasChain then
 		local ch = entry.chain
+		local stepMax = entry.chainLimit or #ch.steps
+		local scopedChainSet = ch.set
+		if stepMax < #ch.steps then
+			scopedChainSet = {}
+			for n = 1, stepMax do
+				scopedChainSet[ch.steps[n]] = true
+			end
+		end
 		local headLogQ = entry.liveQid
 			or (entry.inLogPin and ns.LogQuestIDForPin and ns.LogQuestIDForPin(entry.inLogPin))
-			or (ns.LogQuestIDForPin and ns.LogQuestIDForPin(entry.pin))
+			or ((not entry.allDone) and ns.LogQuestIDForPin and ns.LogQuestIDForPin(entry.pin))
+			or nil
 		local headTrackQ = (wantCheck and headLogQ and ns.QuestInLog(headLogQ)) and headLogQ or nil
 		local headGCnt, headGQid = nil, nil
 		if not entry.expanded and inGroup and ns.GroupQuestCountForPin then
 			local gCnt, gQid = ns.GroupQuestCountForPin(entry.inLogPin or entry.activePin, entry.liveQid)
 			if gCnt == 0 then
-				for _, s in ipairs(ch.steps) do
-					local sc, sq = ns.GroupQuestCountForPin(s)
+				for n = 1, stepMax do
+					local sc, sq = ns.GroupQuestCountForPin(ch.steps[n])
 					if sc > gCnt then gCnt, gQid = sc, sq end
 				end
 			end
@@ -360,26 +382,30 @@ local function EmitQuestEntry(out, entry, showTrackCheck)
 		out[#out + 1] = {
 			kind = "quest",
 			i = entry.pin,
+			titlePin = entry.titlePin,
 			activePin = entry.activePin,
 			starterNavPin = entry.pin,
 			starterName = entry.starterName,
 			starterZone = entry.starterZone,
 			state = entry.state,
 			hasChain = true,
-			chainSteps = entry.chainSteps or #ch.steps,
+			chainSteps = entry.chainSteps or stepMax,
 			chainDone = entry.chainDone or 0,
-			chainSet = ch.set,
+			chainSet = scopedChainSet,
 			expanded = entry.expanded,
+			inDungeonTab = inDungeonTab or nil,
 			inLogQuestID = headLogQ,
 			trackQuestID = headTrackQ,
 			watched = headTrackQ and ns.QuestWatched(headTrackQ) or nil,
 			groupCount = headGCnt,
 			groupQuestID = headGQid,
+			dungStatus = entry.dungStatus,
 			lvlTxt = entry.lvlTxt,
 			xpColTxt = entry.xpColTxt,
 		}
 		if entry.expanded then
-			for n, stepPin in ipairs(ch.steps) do
+			for n = 1, stepMax do
+				local stepPin = ch.steps[n]
 				local sst = ns.PinQuestState(stepPin)
 				local isDone = sst == "done"
 				local isCurrent = (not entry.allDone) and (stepPin == entry.activePin)
@@ -390,12 +416,12 @@ local function EmitQuestEntry(out, entry, showTrackCheck)
 				local stepXP
 				if isDone then
 					stepXP = "|cff6d8f74Done|r"
-				elseif xpFmt then
-					stepXP = "|cffe8d8a8" .. xpFmt .. "|r"
 				elseif sst == "ready" then
 					stepXP = "|cffffd200Ready|r"
 				elseif sst == "log" then
-					stepXP = "|cff7fd4ffIn Log|r"
+					stepXP = xpFmt and ("|cff7fd4ff" .. xpFmt .. "|r") or "|cff7fd4ffIn Log|r"
+				elseif xpFmt then
+					stepXP = "|cffe8d8a8" .. xpFmt .. "|r"
 				else
 					stepXP = "|cff666666-|r"
 				end
@@ -406,6 +432,11 @@ local function EmitQuestEntry(out, entry, showTrackCheck)
 				if inGroup and ns.GroupQuestCountForPin then
 					stepGCnt, stepGQid = ns.GroupQuestCountForPin(stepPin, stepLiveQ)
 				end
+				local isDStep = false
+				if dungPinSet then
+					local dq = D and D.qid and D.qid[stepPin]
+					isDStep = dungPinSet[stepPin] == true or (dq ~= nil and dq ~= 0 and dungQidSet ~= nil and dungQidSet[dq] == true)
+				end
 				out[#out + 1] = {
 					kind = "cstep",
 					i = stepPin,
@@ -415,10 +446,12 @@ local function EmitQuestEntry(out, entry, showTrackCheck)
 					starterZone = sZone,
 					lvlTxt = FormatLvlCell(sLvl),
 					n = n,
-					total = #ch.steps,
+					total = stepMax,
 					state = sst,
 					isDone = isDone,
 					isCurrent = isCurrent,
+					isDungeonStep = isDStep,
+					inDungeonTab = inDungeonTab,
 					inLogQuestID = stepLogQ,
 					trackQuestID = stepTrackQ,
 					watched = stepTrackQ and ns.QuestWatched(stepTrackQ) or nil,
@@ -426,12 +459,15 @@ local function EmitQuestEntry(out, entry, showTrackCheck)
 					groupQuestID = stepGCnt > 0 and stepGQid or nil,
 					xpColTxt = stepXP,
 				}
-				AppendRewardsForQuest(out, stepPin, 2, isDone, nil)
+				if not minimal then
+					AppendRewardsForQuest(out, stepPin, 2, isDone, nil)
+				end
 			end
-		else
+		elseif not minimal then
 			-- Collapsed chain: show ALL item rewards from every step at the bottom (deduped by itemID).
 			local seenRew = {}
-			for n, stepPin in ipairs(ch.steps) do
+			for n = 1, stepMax do
+				local stepPin = ch.steps[n]
 				AppendRewardsForQuest(out, stepPin, 1, ns.PinDone(stepPin), n, seenRew)
 			end
 		end
@@ -451,15 +487,17 @@ local function EmitQuestEntry(out, entry, showTrackCheck)
 			starterZone = entry.starterZone,
 			state = entry.state,
 			here = IsHere(entry.pin),
+			inDungeonTab = inDungeonTab or nil,
 			inLogQuestID = logQ,
 			trackQuestID = trackQ,
 			watched = trackQ and ns.QuestWatched(trackQ) or nil,
 			groupCount = gCnt > 0 and gCnt or nil,
 			groupQuestID = gCnt > 0 and gQid or nil,
+			dungStatus = entry.dungStatus,
 			lvlTxt = entry.lvlTxt,
 			xpColTxt = entry.xpColTxt,
 		}
-		if not MinimalInfo() then
+		if not minimal then
 			AppendRewardsForQuest(out, entry.pin, 1, entry.state == "done", nil)
 		end
 	end
@@ -502,7 +540,7 @@ local function SortQuestEntries(list)
 			local lc = CompareLevel(a.sortLvl or 999, b.sortLvl or 999, true)
 			if lc ~= nil then return lc end
 		elseif mode == "name" then
-			local tc = CompareDirected((D.title[a.pin] or ""):lower(), (D.title[b.pin] or ""):lower(), asc)
+			local tc = CompareDirected((D.title[a.titlePin or a.pin] or ""):lower(), (D.title[b.titlePin or b.pin] or ""):lower(), asc)
 			if tc ~= nil then return tc end
 			local lc = CompareLevel(a.sortLvl or 999, b.sortLvl or 999, true)
 			if lc ~= nil then return lc end
@@ -520,7 +558,7 @@ local function SortQuestEntries(list)
 			local lc = CompareLevel(a.sortLvl or 999, b.sortLvl or 999, asc)
 			if lc ~= nil then return lc end
 		end
-		local ta, tb = (D.title[a.pin] or ""):lower(), (D.title[b.pin] or ""):lower()
+		local ta, tb = (D.title[a.titlePin or a.pin] or ""):lower(), (D.title[b.titlePin or b.pin] or ""):lower()
 		if ta ~= tb then return ta < tb end
 		return (a.pin or 0) < (b.pin or 0)
 	end)
@@ -544,10 +582,28 @@ local function BuildLayersItems()
 		local _, off, total = ns.LayerGroupState(gi)
 		if total > 0 then
 			ui.items[#ui.items + 1] = { kind = "lgroup", gi = gi, allOn = off == 0 }
+			local showPorts = g.id == 2 and ns.HasTransportData and ns.HasTransportData()
+			local addedPorts = false
 			for _, ci in ipairs(g.cats) do
-				if ns.IsCategoryToggleableInLayers(D.cats[ci]) then
+				local cat = D.cats[ci]
+				if ns.IsCategoryToggleableInLayers(cat) then
 					ui.items[#ui.items + 1] = { kind = "cat", ci = ci }
+					if showPorts and cat.icon == "flight_master" then
+						addedPorts = true
+						ui.items[#ui.items + 1] = {
+							kind = "ports_layer",
+							tipTitle = "Ports & Zeppelins",
+							tip = "Boat docks, zeppelin towers, and airships on the map. Hover a port to see its route and destination; click to jump to the other end (or open Zephras Isle).",
+						}
+					end
 				end
+			end
+			if showPorts and not addedPorts then
+				ui.items[#ui.items + 1] = {
+					kind = "ports_layer",
+					tipTitle = "Ports & Zeppelins",
+					tip = "Boat docks, zeppelin towers, and airships on the map. Hover a port to see its route and destination; click to jump to the other end (or open Zephras Isle).",
+				}
 			end
 		end
 	end
@@ -611,7 +667,7 @@ local function BuildLayersItems()
 		skey = "minimalQuestInfo",
 		label = "Minimal quest info",
 		tipTitle = "Minimal quest info",
-		tip = "Show only the quest row itself in quest lists (hides quest chains, chain steps, reward items, boss drops by default, and extra Starter/XP columns).",
+		tip = "Show only the quest row itself in quest lists (hides quest chains, chain steps, reward items, and extra Starter/XP columns).",
 		checked = db.minimalQuestInfo == true,
 	}
 
@@ -681,7 +737,7 @@ local function BuildLayersItems()
 			skey = "stitch_autoSwitch",
 			label = "Load the zone in view",
 			tipTitle = "Load the zone in view",
-			tip = "Once the seamless map stops panning, load the zone underneath so quest areas, coordinates, and Zone/Dungeon lists follow.",
+			tip = "Once the seamless map stops panning, load the zone in view underneath (applies to Zone and Dungeon tabs only when set to Auto with no selected zone or dungeon).",
 			checked = stitch.db.autoSwitch ~= false,
 		}
 		ui.items[#ui.items + 1] = {
@@ -697,7 +753,7 @@ end
 
 local function BuildZoneItems()
 	local D = ns.DATA
-	local viewZ = (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
+	local viewZ = (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
 	local zMap = (ns.ActiveZoneContext and ns.ActiveZoneContext()) or viewZ
 	ui.zoneMap = zMap
 	ui.zoneDone, ui.zoneTotal = 0, 0
@@ -777,51 +833,134 @@ local function BuildZoneItems()
 		ui.items[1] = {
 			kind = "note",
 			title = "No zone quests matching filters",
-			sub = "Pan to a questing zone or adjust Factions / Hide Completed in Base.",
+			sub = "Select any zone above, or pan to a questing zone / adjust Factions in Base.",
 		}
 	end
 end
 
+local function IsDungeonStep(pin, dungPinSet, dungQidSet)
+	if dungPinSet[pin] then return true end
+	local q = ns.DATA and ns.DATA.qid and ns.DATA.qid[pin]
+	return (q and q ~= 0 and dungQidSet[q]) == true
+end
+
+local function IsOnChainStatus(ds)
+	return ds ~= nil and (ds.kind == "chain_ready" or ds.kind == "chain_log" or ds.kind == "chain_prog")
+end
+
+local function DungeonDisplayPin(ch, dungPinSet, dungQidSet, ds)
+	if not (ch and ch.steps) then return nil end
+	if ds and ds.stepPin and IsDungeonStep(ds.stepPin, dungPinSet, dungQidSet) then
+		return ds.stepPin
+	end
+	local firstDung = nil
+	for _, s in ipairs(ch.steps) do
+		if IsDungeonStep(s, dungPinSet, dungQidSet) then
+			if not firstDung then firstDung = s end
+			if not ns.PinDone(s) then return s end
+		end
+	end
+	return firstDung
+end
+
+local function DungeonQuestStatus(entry, qi, dungPinSet, dungQidSet, stepLimit)
+	if not entry or entry.state == "done" then return nil end
+	local ch = entry.chain or (ns.ChainFor and ns.ChainFor(qi))
+	local total = (ch and ch.steps) and (stepLimit or #ch.steps) or 0
+	if not (ch and ch.steps and total > 1) then
+		if entry.state == "ready" then
+			return { kind = "ready", stepPin = entry.pin }
+		elseif entry.state == "log" then
+			return { kind = "log", stepPin = entry.pin }
+		end
+		return nil
+	end
+	local doneCnt = 0
+	local dungReadyPin, dungReadyStep, dungLogPin, dungLogStep
+	local chainReadyPin, chainReadyStep, chainLogPin, chainLogStep
+	local availPin, availStep, undonePin, undoneStep
+	for n = 1, total do
+		local s = ch.steps[n]
+		local sst = ns.PinQuestState(s)
+		if sst == "done" then
+			doneCnt = doneCnt + 1
+		else
+			if not undonePin then undonePin, undoneStep = s, n end
+			if sst == "avail" and not availPin then availPin, availStep = s, n end
+			if sst == "ready" then
+				if IsDungeonStep(s, dungPinSet, dungQidSet) and not dungReadyPin then
+					dungReadyPin, dungReadyStep = s, n
+				end
+				if not chainReadyPin then chainReadyPin, chainReadyStep = s, n end
+			elseif sst == "log" then
+				if IsDungeonStep(s, dungPinSet, dungQidSet) and not dungLogPin then
+					dungLogPin, dungLogStep = s, n
+				end
+				if not chainLogPin then chainLogPin, chainLogStep = s, n end
+			end
+		end
+	end
+	local hasActiveDungStep = dungReadyPin ~= nil or dungLogPin ~= nil
+	if entry.hasChain then
+		if dungReadyPin then
+			return { kind = "ready", step = dungReadyStep, total = total, stepPin = dungReadyPin, doneCnt = doneCnt }
+		elseif dungLogPin then
+			return { kind = "log", step = dungLogStep, total = total, stepPin = dungLogPin, doneCnt = doneCnt }
+		end
+	else
+		local myStep = ch.num and ch.num[entry.pin] or nil
+		if entry.state == "ready" then
+			return { kind = "ready", step = myStep, total = total, stepPin = entry.pin, doneCnt = doneCnt }
+		elseif entry.state == "log" then
+			return { kind = "log", step = myStep, total = total, stepPin = entry.pin, doneCnt = doneCnt }
+		end
+	end
+	if chainReadyPin then
+		return { kind = "chain_ready", step = chainReadyStep, total = total, stepPin = chainReadyPin, doneCnt = doneCnt, hasActiveDungStep = hasActiveDungStep }
+	elseif chainLogPin then
+		return { kind = "chain_log", step = chainLogStep, total = total, stepPin = chainLogPin, doneCnt = doneCnt, hasActiveDungStep = hasActiveDungStep }
+	elseif doneCnt > 0 and doneCnt < total then
+		return { kind = "chain_prog", step = availStep or undoneStep, total = total, stepPin = availPin or undonePin, doneCnt = doneCnt, hasActiveDungStep = hasActiveDungStep }
+	end
+	return nil
+end
+
 local function BuildDungeonItems()
 	local D = ns.DATA
-	local viewZ = (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
 	local zMap, activeDung
 	if ns.ActiveDungeonContext then
 		zMap, activeDung = ns.ActiveDungeonContext()
-	else
-		zMap = (ns.ActiveDungeonZone and ns.ActiveDungeonZone()) or viewZ
 	end
 	ui.zoneMap = zMap
 	if not (D and ns.Calibrate()) then return end
 
-	local zoneDungs
-	if activeDung and activeDung.dungeon then
-		zoneDungs = { activeDung.dungeon }
-	elseif zMap and D.dungeons and D.dungeons[zMap] and #D.dungeons[zMap] > 0 then
-		zoneDungs = D.dungeons[zMap]
-	end
-	if not (zoneDungs and #zoneDungs > 0) then
-		local zInfo = zMap and C_Map.GetMapInfo(zMap)
-		local zName = zInfo and zInfo.name or "this zone"
+	local d = activeDung and activeDung.dungeon or nil
+	if not d then
 		ui.items[1] = {
 			kind = "note",
-			title = "No dungeons in " .. zName,
-			sub = "Pan to a zone with a dungeon or raid, or search any dungeon above.",
+			title = "No dungeon selected",
+			sub = "Select any dungeon or raid above to view its quests, floor map, bosses, and drop tables.",
 		}
 		return
 	end
 
 	local zInfo = zMap and C_Map.GetMapInfo(zMap)
-	local zName = zInfo and zInfo.name or (activeDung and activeDung.dungeon and activeDung.dungeon.name) or "this zone"
+	local zName = (zInfo and zInfo.name) or d.name or "Dungeon"
 	local fold = ns.db.zoneFold or {}
-	local multiDungs = #zoneDungs > 1
-	local isActiveInst = activeDung ~= nil and activeDung.dungeon ~= nil
-	local isInsideInst = isActiveInst and not activeDung.fromView
+	local isActiveInst = true
+	local isInsideInst = activeDung and not activeDung.fromView
 	local dungViewShown = (ns.IsDungeonViewShown and ns.IsDungeonViewShown()) == true
-	local minimal = MinimalInfo()
-	for _, d in ipairs(zoneDungs) do
-		local qentries = {}
+	do
+		local onChainEntries, otherEntries = {}, {}
 		local seenQid, seenTitle, seenStarter = {}, {}, {}
+		local dungPinSet, dungQidSet = {}, {}
+		for _, qi in ipairs(d.quests or {}) do
+			if ns.PassesPlayerFilter(qi) then
+				dungPinSet[qi] = true
+				local dq = D.qid[qi]
+				if dq and dq ~= 0 then dungQidSet[dq] = true end
+			end
+		end
 		local dDone, dTotal, dRemXP, dExactXP = 0, 0, 0, true
 		for _, qi in ipairs(d.quests or {}) do
 			if ns.PassesPlayerFilter(qi) then
@@ -841,31 +980,134 @@ local function BuildDungeonItems()
 							if not qex then dExactXP = false end
 						end
 					end
-					local entry = MakeQuestEntry(qi, zName, false)
+					-- Always keep Dungeon-tab quest chains expandable (collapsed by default in Dungeon Quests,
+					-- expanded by default in On Chain Quests) even in Minimal mode, and scope every chain
+					-- strictly to steps leading up to and including this dungeon's quest(s).
+					local entry = MakeQuestEntry(qi, zName, false, nil, true)
 					if not seenStarter[entry.pin] then
 						seenStarter[entry.pin] = true
+						local stepLimit = nil
+						if entry.hasChain and entry.chain and ns.DungeonChainScope then
+							local lastIdx, allDungDone = ns.DungeonChainScope(entry.chain, dungPinSet, dungQidSet)
+							if lastIdx <= 1 then
+								-- No prerequisite steps before this dungeon quest (any follow-ups belong after the dungeon).
+								stepLimit = 1
+								entry = MakeQuestEntry(entry.chain.steps[1], zName, false, nil, false)
+								entry.hasChain = false
+								entry.chain = nil
+							else
+								stepLimit = lastIdx
+								entry.chainLimit = lastIdx
+								entry.chainSteps = lastIdx
+								local dCnt, sXP, sExact = 0, 0, true
+								local sReady, sLog, sAvail, sUndone
+								for n = 1, lastIdx do
+									local sp = entry.chain.steps[n]
+									local sst = ns.PinQuestState(sp)
+									if sst == "done" then
+										dCnt = dCnt + 1
+									else
+										if not sUndone then sUndone = sp end
+										if sst == "ready" and not sReady then
+											sReady = sp
+										elseif sst == "log" and not sLog then
+											sLog = sp
+										elseif sst == "avail" and not sAvail then
+											sAvail = sp
+										end
+										if not allDungDone and ns.PinXP then
+											local qxp, qex = ns.PinXP(sp)
+											if qxp > 0 then
+												sXP = sXP + qxp
+												if not qex then sExact = false end
+											end
+										end
+									end
+								end
+								entry.chainDone = dCnt
+								if allDungDone then
+									entry.state = "done"
+									entry.allDone = true
+									entry.inLogPin = nil
+									entry.activePin = entry.chain.steps[lastIdx] or entry.pin
+									entry.sortXP = 0
+									entry.xpColTxt = "|cff6d8f74Done|r"
+								else
+									local sInLog = sReady or sLog
+									local sActive = sInLog or sAvail or sUndone or entry.pin
+									local sState = sInLog and ns.PinQuestState(sInLog) or ns.PinQuestState(sActive)
+									entry.inLogPin = sInLog
+									entry.activePin = sActive
+									entry.state = sState
+									entry.allDone = false
+									entry.sortXP = sXP
+									local xpFmt = ns.FormatXP and ns.FormatXP(sXP, sExact) or nil
+									if xpFmt then
+										entry.xpColTxt = "|cffe8d8a8" .. xpFmt .. "|r"
+									elseif sState == "ready" then
+										entry.xpColTxt = "|cffffd200Ready|r"
+									elseif sState == "log" then
+										entry.xpColTxt = "|cff7fd4ffIn Log|r"
+									else
+										entry.xpColTxt = "|cff666666-|r"
+									end
+								end
+							end
+						end
+						local ds = DungeonQuestStatus(entry, qi, dungPinSet, dungQidSet, stepLimit)
+						local promoteChain = IsOnChainStatus(ds) and not ds.hasActiveDungStep
+						entry.dungStatus = ds
+						if entry.hasChain then
+							local dispPin = DungeonDisplayPin(entry.chain, dungPinSet, dungQidSet, ds)
+							if dispPin and dispPin ~= entry.pin then
+								entry.titlePin = dispPin
+								local dLvl = D.lvl[dispPin] or 0
+								if dLvl > 0 then
+									entry.sortLvl = dLvl
+									entry.lvlTxt = FormatLvlCell(dLvl)
+								end
+							end
+						end
+						if promoteChain and entry.hasChain then
+							entry.expanded = ns.IsChainExpanded(entry.pin, true)
+						end
+						if entry.hasChain and ds and ds.stepPin and ds.stepPin ~= entry.inLogPin
+							and (ds.kind == "ready" or ds.kind == "log" or ds.kind == "chain_ready" or ds.kind == "chain_log") then
+							entry.inLogPin = ds.stepPin
+							entry.activePin = ds.stepPin
+							local nextState = (ds.kind == "ready" or ds.kind == "chain_ready") and "ready" or "log"
+							entry.state = nextState
+							if nextState == "ready" and entry.xpColTxt == "|cff7fd4ffIn Log|r" then
+								entry.xpColTxt = "|cffffd200Ready|r"
+							end
+						elseif promoteChain and entry.hasChain and ds and ds.stepPin then
+							entry.activePin = ds.stepPin
+						end
 						if entry.state ~= "done" or not ns.db.hideCompleted then
-							qentries[#qentries + 1] = entry
+							if promoteChain then
+								onChainEntries[#onChainEntries + 1] = entry
+							else
+								otherEntries[#otherEntries + 1] = entry
+							end
 						end
 					end
 				end
 			end
 		end
-		SortQuestEntries(qentries)
+		SortQuestEntries(onChainEntries)
+		SortQuestEntries(otherEntries)
 
-		if isActiveInst then
-			ui.inDungeonInfo = {
-				name = d.name,
-				lo = d.lo,
-				hi = d.hi,
-				raid = d.raid == true,
-				done = dDone,
-				total = dTotal,
-				remXP = dRemXP,
-				exactXP = dExactXP,
-				isInside = isInsideInst,
-			}
-		end
+		ui.inDungeonInfo = {
+			name = d.name,
+			lo = d.lo,
+			hi = d.hi,
+			raid = d.raid == true,
+			done = dDone,
+			total = dTotal,
+			remXP = dRemXP,
+			exactXP = dExactXP,
+			isInside = isInsideInst,
+		}
 
 		local hi = (d.hi and d.hi > 0) and d.hi or d.lo
 		local mid = (d.lo and hi and d.lo > 0) and math.floor((d.lo + hi) / 2) or 0
@@ -876,9 +1118,8 @@ local function BuildDungeonItems()
 		local rightTxt = dTotal > 0 and ("%d/%d"):format(dDone, dTotal) or "Map"
 		if xpHeader then rightTxt = rightTxt .. " - " .. xpHeader end
 
-		local secKey = isActiveInst and ("in:dung:" .. d.name) or ("dung:" .. d.name)
-		local closed = fold[secKey]
-		if closed == nil then closed = (not isActiveInst) and multiDungs or false end
+		local secKey = "in:dung:" .. d.name
+		local closed = fold[secKey] == true
 		ui.items[#ui.items + 1] = { kind = "zsec", key = secKey, title = headTitle, n = rightTxt, closed = closed }
 		if not closed then
 			local hasPin = d.pin and d.pin ~= 0
@@ -916,12 +1157,59 @@ local function BuildDungeonItems()
 					inView = inViewNow,
 				}
 			end
-			if #qentries > 0 then
-				ui.items[#ui.items + 1] = { kind = "qcols" }
-				for _, entry in ipairs(qentries) do
-					EmitQuestEntry(ui.items, entry, false)
+			local dungEmitOpts = {
+				inDungeonTab = true,
+				dungPinSet = dungPinSet,
+				dungQidSet = dungQidSet,
+			}
+			if #onChainEntries > 0 then
+				local ocKey = "dung:onchain:" .. d.name
+				local ocClosed = fold[ocKey] == true
+				ui.items[#ui.items + 1] = {
+					kind = "zsec",
+					key = ocKey,
+					title = "On Chain Quests",
+					n = tostring(#onChainEntries),
+					closed = ocClosed,
+				}
+				if not ocClosed then
+					local hasOCTrack = false
+					for _, entry in ipairs(onChainEntries) do
+						local hq = entry.liveQid
+							or (entry.inLogPin and ns.LogQuestIDForPin and ns.LogQuestIDForPin(entry.inLogPin))
+							or (ns.LogQuestIDForPin and ns.LogQuestIDForPin(entry.pin))
+						if hq and ns.QuestInLog and ns.QuestInLog(hq) then
+							hasOCTrack = true
+							break
+						end
+					end
+					ui.items[#ui.items + 1] = { kind = "qcols", hasTrackCheck = hasOCTrack }
+					for _, entry in ipairs(onChainEntries) do
+						EmitQuestEntry(ui.items, entry, true, dungEmitOpts)
+					end
 				end
-			elseif isActiveInst then
+			end
+			if #otherEntries > 0 then
+				local showOther = true
+				if #onChainEntries > 0 then
+					local dqKey = "dung:quests:" .. d.name
+					local dqClosed = fold[dqKey] == true
+					ui.items[#ui.items + 1] = {
+						kind = "zsec",
+						key = dqKey,
+						title = "Dungeon Quests",
+						n = tostring(#otherEntries),
+						closed = dqClosed,
+					}
+					showOther = not dqClosed
+				end
+				if showOther then
+					ui.items[#ui.items + 1] = { kind = "qcols" }
+					for _, entry in ipairs(otherEntries) do
+						EmitQuestEntry(ui.items, entry, false, dungEmitOpts)
+					end
+				end
+			elseif #onChainEntries == 0 and isActiveInst then
 				ui.items[#ui.items + 1] = {
 					kind = "note",
 					title = dTotal > 0 and "All dungeon quests completed" or "No QuestieDB quests listed",
@@ -938,7 +1226,7 @@ local function BuildDungeonItems()
 				local bKey = "bosses:" .. d.name
 				local bClosed = fold[bKey]
 				if bClosed == nil then
-					bClosed = (not isActiveInst and not inViewNow and (multiDungs or minimal)) and true or false
+					bClosed = false
 				end
 				local bossRows, rareCount, regCount = {}, 0, 0
 				for bIdx, bossName in ipairs(bosses) do
@@ -954,7 +1242,7 @@ local function BuildDungeonItems()
 					local drops = ns.BossDrops and ns.BossDrops(bossInstID, d.name, bossName) or nil
 					local dropCount = drops and math.floor(#drops / 2) or 0
 					local lootKey = tostring(bossInstID or d.name) .. ":" .. bossName
-					local lootExpanded = dropCount > 0 and ns.IsBossLootExpanded and ns.IsBossLootExpanded(lootKey, minimal) or false
+					local lootExpanded = dropCount > 0 and ns.IsBossLootExpanded and ns.IsBossLootExpanded(lootKey) or false
 					bossRows[#bossRows + 1] = {
 						kind = "boss",
 						num = bIdx,
@@ -988,9 +1276,16 @@ local function BuildDungeonItems()
 						ui.items[#ui.items + 1] = br
 						if br.lootExpanded and br.drops then
 							local drops = br.drops
+							ui.items[#ui.items + 1] = {
+								kind = "bcols",
+								isRare = br.isRare,
+							}
+							local dropIdx = 0
 							for k = 1, #drops, 2 do
+								dropIdx = dropIdx + 1
 								ui.items[#ui.items + 1] = {
 									kind = "boss_drop",
+									dropIdx = dropIdx,
 									itemID = drops[k],
 									dropPct = drops[k + 1] or 0,
 									bossName = br.title,
@@ -1308,14 +1603,14 @@ function ns.BuildPanelItems()
 		key = "tracker"
 		BuildTrackerItems()
 	elseif tab == "zone" then
-		key = "zone:" .. tostring((ns.ActiveZoneContext and ns.ActiveZoneContext()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or 0)
+		key = "zone:" .. tostring((ns.ActiveZoneContext and ns.ActiveZoneContext()) or (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or 0)
 		BuildZoneItems()
 	elseif tab == "dungeon" then
 		BuildDungeonItems()
 		if ui.inDungeonInfo then
 			key = "dungeon:in:" .. tostring(ui.inDungeonInfo.name or 0)
 		else
-			key = "dungeon:" .. tostring(ui.zoneMap or 0)
+			key = "dungeon:none"
 		end
 	else
 		key = "layers"
@@ -1324,6 +1619,7 @@ function ns.BuildPanelItems()
 
 	local top = 0
 	local wantPin = ui.revealPin
+	local wantBoss = ui.revealBoss
 	local wantQid = (wantPin and D.qid[wantPin] ~= 0) and D.qid[wantPin] or nil
 	local fallbackIdx, qidFallbackIdx = nil, nil
 	for idx, item in ipairs(ui.items) do
@@ -1339,6 +1635,8 @@ function ns.BuildPanelItems()
 			elseif wantQid and (item.kind == "cstep" or item.kind == "quest") and item.i and D.qid[item.i] == wantQid and not qidFallbackIdx then
 				qidFallbackIdx = idx
 			end
+		elseif wantBoss and item.kind == "boss" and item.title == wantBoss and not ui.revealItemIdx then
+			ui.revealItemIdx = idx
 		end
 	end
 	ui.totalH = top
@@ -1347,6 +1645,8 @@ function ns.BuildPanelItems()
 		if ui.list and (ui.list:GetHeight() or 0) > 0 then
 			ui.revealPin = nil
 		end
+	elseif wantBoss and ui.list and (ui.list:GetHeight() or 0) > 0 then
+		ui.revealBoss = nil
 	end
 
 	if key ~= ui.lastKey then

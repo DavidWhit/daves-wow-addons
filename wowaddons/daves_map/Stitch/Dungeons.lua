@@ -279,7 +279,11 @@ local function ShowFloor(i, quiet)
 	i = ((i - 1) % #floors) + 1
 	if not quiet and i ~= view.floor then Sound("IG_MAINMENU_OPTION_CHECKBOX_ON") end
 	view.floor = i
-	if not bossUI.keepFocus then bossUI.focusBoss = nil end
+	local clearedFocus = false
+	if not bossUI.keepFocus and bossUI.focusBoss ~= nil then
+		bossUI.focusBoss = nil
+		clearedFocus = true
+	end
 	local f = floors[i]
 	for k, t in ipairs(view.tiles) do
 		if f.tiles then t:SetTexture(f.tiles[k], nil, nil, "TRILINEAR") end
@@ -301,6 +305,7 @@ local function ShowFloor(i, quiet)
 	view.zoom, view.ox, view.oy = 1, 0, 0
 	if bossUI.UpdatePanel then bossUI.UpdatePanel() end
 	LayoutView()
+	if clearedFocus and addonNs and addonNs.RenderPanelRows then addonNs.RenderPanelRows() end
 end
 
 -- out: back to the world, at once
@@ -2230,39 +2235,6 @@ function bossUI.PlaceTagNonOverlapping(pin, pinX, pinY, tagW, tagH, pw, ph, used
 	pin.tag:SetPoint("TOPLEFT", view.page, "TOPLEFT", bestX, -bestY)
 end
 
-function bossUI.AppendBossDrops(inst, bossName, maxShown)
-	if not (addonNs and addonNs.BossDrops and addonNs.ItemDisplay and inst and bossName) then return end
-	local drops = addonNs.BossDrops(inst[1], inst[2], bossName)
-	if not (drops and #drops >= 2) then return end
-	local total = math.floor(#drops / 2)
-	local lim = math.min(total, maxShown or 8)
-	GameTooltip:AddLine(" ")
-	GameTooltip:AddLine("Notable Drops:", 1, 0.82, 0)
-	for idx = 1, lim do
-		local k = (idx - 1) * 2 + 1
-		local itemID = drops[k]
-		local pctX10 = drops[k + 1] or 0
-		local name, hex, icon, subLabel = addonNs.ItemDisplay(itemID)
-		local leftTxt = ("|T%s:13:13:0:0:64:64:5:59:5:59|t |c%s%s|r"):format(
-			tostring(icon or 134400), hex or "ffe8d8a8", name or ("Item #" .. tostring(itemID)))
-		local pctTxt = addonNs.FormatDropPct and addonNs.FormatDropPct(pctX10) or nil
-		local rightTxt
-		if subLabel and subLabel ~= "" and pctTxt then
-			rightTxt = subLabel .. " - " .. pctTxt
-		else
-			rightTxt = pctTxt or subLabel or ""
-		end
-		if rightTxt ~= "" then
-			GameTooltip:AddDoubleLine(leftTxt, rightTxt, 1, 1, 1, 0.72, 0.78, 0.84)
-		else
-			GameTooltip:AddLine(leftTxt, 1, 1, 1)
-		end
-	end
-	if total > lim then
-		GameTooltip:AddLine(("+%d more in Dungeon tab"):format(total - lim), 0.62, 0.74, 0.86)
-	end
-end
-
 local function PinTip(pin)
 	GameTooltip:SetOwner(pin, "ANCHOR_RIGHT")
 	if pin.isRare then
@@ -2285,8 +2257,10 @@ local function PinTip(pin)
 	if pin.otherFloors then
 		GameTooltip:AddLine("Also on: " .. pin.otherFloors, 0.60, 0.82, 0.98, true)
 	end
-	bossUI.AppendBossDrops(view and view.inst, pin.name, 8)
 	if pin.mine then GameTooltip:AddLine(L["Placed by you"], 0.6, 0.6, 0.6) end
+	if addonNs and addonNs.RevealDungeonBoss then
+		GameTooltip:AddLine("Click: view drop table in Dungeon tab", 0.5, 0.85, 1)
+	end
 	if NeedRoll() then GameTooltip:AddLine(L["Click to see loot in NeedRoll"], 0.6, 0.6, 0.6) end
 	GameTooltip:Show()
 end
@@ -2347,6 +2321,7 @@ local function MakePin(i)
 	pin:SetScript("OnClick", function(self)
 		bossUI.focusBoss = self.name
 		if bossUI.RefreshHighlight then bossUI.RefreshHighlight() end
+		if addonNs and addonNs.RevealDungeonBoss then addonNs.RevealDungeonBoss(self.name) end
 		if NeedRoll() then OpenNeedRoll(self.name, IsShiftKeyDown() and "map" or nil) end
 	end)
 	view.bossPins[i] = pin
@@ -2640,7 +2615,9 @@ function bossUI.ShowRowTip(self)
 	else
 		GameTooltip:AddLine("No floor pin position recorded yet", 0.7, 0.7, 0.7)
 	end
-	bossUI.AppendBossDrops(view and view.inst, self.bossName, 8)
+	if addonNs and addonNs.RevealDungeonBoss then
+		GameTooltip:AddLine("Click: view drop table in Dungeon tab", 0.5, 0.85, 1)
+	end
 	if NeedRoll() then
 		GameTooltip:AddLine((self.bossFloor and not self.onThisFloor) and "Shift-click: loot in NeedRoll" or "Click: loot in NeedRoll", 0.6, 0.6, 0.6)
 	end
@@ -2693,6 +2670,7 @@ function bossUI.GetRow(bp, idx)
 		if not self.bossName then return end
 		local jumped = self.bossFloor and not self.onThisFloor
 		mod.FocusDungeonBoss(self.bossName)
+		if addonNs and addonNs.RevealDungeonBoss then addonNs.RevealDungeonBoss(self.bossName) end
 		if jumped and GameTooltip:GetOwner() == self then
 			bossUI.ShowRowTip(self)
 		end
@@ -2814,25 +2792,8 @@ function mod.HighlightDungeonBoss(bossName)
 	if view and view:IsShown() then bossUI.RefreshHighlight() end
 end
 
-function mod.RefreshBossTooltip()
-	if not (view and view:IsShown() and GameTooltip:IsShown()) then return end
-	local owner = GameTooltip:GetOwner()
-	if not owner then return end
-	for _, pin in ipairs(view.bossPins or {}) do
-		if owner == pin and pin:IsShown() then
-			PinTip(pin)
-			return
-		end
-	end
-	local bp = view.bossPanel
-	if bp and bp:IsShown() then
-		for _, row in ipairs(bp.rows or {}) do
-			if owner == row and row:IsShown() then
-				bossUI.ShowRowTip(row)
-				return
-			end
-		end
-	end
+function mod.FocusedDungeonBoss()
+	return (view and view:IsShown()) and bossUI.focusBoss or nil
 end
 
 function mod.FocusDungeonBoss(bossName)

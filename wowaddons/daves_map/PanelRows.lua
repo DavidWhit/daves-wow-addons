@@ -16,13 +16,59 @@ local StripCodes = ns.StripCodes
 local COL_XP_W = 74
 local COL_LVL_W = 34
 local COL_STARTER_W = 136
+local COL_DROP_PCT_W = 50
+local COL_DROP_TYPE_W = 128
 local COL_GAP = 6
 local COL_STR_GAP = 8
 local CHAIN_BTN_W = 42
+local BOSS_TBL_LEFT = 12
 
 local HAS_LOCK_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("Padlock")) ~= nil
 local HAS_TURNIN_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("QuestTurnin")) ~= nil
 local hoverBossRow, hoverBossName
+
+local DUNG_STATUS_STYLE = {
+	ready = {
+		text = "|cffffd200Ready|r",
+		plain = "Ready",
+		frame = { 1.0, 0.90, 0.45, 0.98 },
+		bar = { 0.30, 0.92, 0.46, 0.92 },
+		bg = { 0.14, 0.70, 0.32, 0.12 },
+		titleHex = "ffb8ffca",
+	},
+	log = {
+		text = "|cff7fd4ffIn Log|r",
+		plain = "In Log",
+		frame = { 0.72, 0.88, 1.0, 0.94 },
+		bar = { 0.34, 0.78, 1.0, 0.88 },
+		bg = { 0.14, 0.48, 0.82, 0.11 },
+		titleHex = "ffc8ecff",
+	},
+	chain_ready = {
+		text = "|cffffd200On Chain|r",
+		plain = "On Chain",
+		frame = { 1.0, 0.90, 0.45, 0.98 },
+		bar = { 0.30, 0.92, 0.46, 0.92 },
+		bg = { 0.14, 0.70, 0.32, 0.12 },
+		titleHex = "ffb8ffca",
+	},
+	chain_log = {
+		text = "|cff7fd4ffOn Chain|r",
+		plain = "On Chain",
+		frame = { 0.72, 0.88, 1.0, 0.94 },
+		bar = { 0.34, 0.78, 1.0, 0.88 },
+		bg = { 0.14, 0.48, 0.82, 0.11 },
+		titleHex = "ffc8ecff",
+	},
+	chain_prog = {
+		text = "|cff78e09eIn Chain|r",
+		plain = "In Chain",
+		frame = { 0.68, 0.88, 0.74, 0.88 },
+		bar = { 0.40, 0.80, 0.56, 0.70 },
+		bg = { 0.16, 0.50, 0.34, 0.08 },
+		titleHex = "ffd2f0dc",
+	},
+}
 
 ---------------------------------------------------------------------------
 -- Pooled Row Helpers & Full Property Reset
@@ -96,10 +142,15 @@ end
 
 local function ResetRow(row)
 	row:SetAlpha(1)
+	if row.hl then row.hl:Show() end
 	row.header:Hide()
 	row.header.tick:SetShown(false)
 	row.qcols:Hide()
+	row.bcols:Hide()
+	row.bossTopLine:Hide()
+	row.bossDropRail:Hide()
 	row.selBg:Hide()
+	row.selBar:SetColorTexture(1, 0.84, 0.25, 0.95)
 	row.selBar:Hide()
 	row.rewardBg:Hide()
 	row.tick:SetShown(false)
@@ -118,10 +169,17 @@ local function ResetRow(row)
 	row.sub:SetAlpha(1)
 	row.sub:Hide()
 	row.count:SetText("")
+	row.count:ClearAllPoints()
 	row.count:SetJustifyH("RIGHT")
+	row.colType:SetText("")
+	row.colType:ClearAllPoints()
+	row.colType:Hide()
 	row.colLvl:SetText("")
+	row.colLvl:ClearAllPoints()
 	row.colLvl:Hide()
+	row.colXP:SetWidth(COL_XP_W)
 	row.colXP:SetText("")
+	row.colXP:ClearAllPoints()
 	row.colXP:Hide()
 	row.starterBtn:Hide()
 	row.starterBtn.lbl:SetText("")
@@ -132,6 +190,9 @@ local function ResetRow(row)
 	row.groupBadge.questID = nil
 	row.groupBadge:Hide()
 	row.groupBadge:ClearAllPoints()
+	row.statusBadge.status = nil
+	row.statusBadge:Hide()
+	row.statusBadge:ClearAllPoints()
 	row.trackBtn.questID = nil
 	row.trackBtn.tick:SetChecked(false)
 	row.trackBtn:Hide()
@@ -178,7 +239,7 @@ local function RenderRow(row, item, yTop)
 		StyleCol(qc.xpBtn, mode == "xp" and ("XP" .. arrow) or "XP", mode == "xp")
 		qc.lvlBtn:ClearAllPoints()
 		qc.nameBtn:ClearAllPoints()
-		local nameLeft = (not ui.found and ns.db and ns.db.panelTab == "tracker") and 44 or 26
+		local nameLeft = (item.hasTrackCheck or (not ui.found and ns.db and ns.db.panelTab == "tracker")) and 44 or 26
 		if minimal then
 			qc.xpBtn:Hide()
 			qc.starterBtn:Hide()
@@ -296,6 +357,22 @@ local function RenderRow(row, item, yTop)
 		return
 	end
 
+	if item.kind == "ports_layer" then
+		local on = ns.IsLayerCatOn(ns.PORTS_LAYER_ID)
+		row.tick:SetShown(true)
+		row.tick:SetChecked(on)
+		row.icon:SetPoint("LEFT", 22, 0)
+		if ns.PaintPortsIcon then
+			ns.PaintPortsIcon(row.icon, on and 1 or 0.75)
+		end
+		row.icon:Show()
+		PlaceRowLabels(row, 40, false)
+		row.label:SetText(on and "|cff59ff73Ports & Zeppelins|r" or "Ports & Zeppelins")
+		local n = ui.portsCount or 0
+		row.count:SetText(n > 0 and tostring(n) or "|cff6666660|r")
+		return
+	end
+
 	if item.kind == "setting_check" then
 		row.tick:SetShown(true)
 		row.tick:SetChecked(item.checked == true)
@@ -336,17 +413,29 @@ local function RenderRow(row, item, yTop)
 	end
 
 	if item.kind == "boss" then
+		local focusedBoss = item.inView and ns.FocusedDungeonBoss and ns.FocusedDungeonBoss() or nil
+		local isFocused = focusedBoss ~= nil and focusedBoss == item.title
 		row.rewardBg:ClearAllPoints()
-		row.rewardBg:SetPoint("TOPLEFT", 4, -1)
-		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 1)
-		local alt = item.num and item.num % 2 == 0
+		row.rewardBg:SetPoint("TOPLEFT", 4, -3)
+		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 0)
 		if item.isRare then
-			row.rewardBg:SetColorTexture(0.04, 0.09, 0.14, alt and 0.44 or 0.28)
+			row.rewardBg:SetColorTexture(0.05, 0.11, 0.16, isFocused and 0.86 or 0.68)
+			row.bossTopLine:SetColorTexture(0.36, 0.78, 0.98, isFocused and 0.90 or 0.48)
 		else
-			row.rewardBg:SetColorTexture(0.08, 0.07, 0.06, alt and 0.36 or 0.20)
+			row.rewardBg:SetColorTexture(0.14, 0.11, 0.06, isFocused and 0.86 or 0.68)
+			row.bossTopLine:SetColorTexture(0.76, 0.58, 0.24, isFocused and 0.90 or 0.48)
 		end
 		row.rewardBg:Show()
-		row.num:SetPoint("LEFT", row, "LEFT", 10, 0)
+		row.bossTopLine:Show()
+		if isFocused then
+			if item.isRare then
+				row.selBar:SetColorTexture(0.38, 0.88, 1, 0.95)
+			else
+				row.selBar:SetColorTexture(1, 0.84, 0.25, 0.95)
+			end
+			row.selBar:Show()
+		end
+		row.num:SetPoint("LEFT", row, "LEFT", 10, -1)
 		if item.isRare then
 			row.num:SetText("|cff7fd4ffR|r")
 		else
@@ -358,7 +447,7 @@ local function RenderRow(row, item, yTop)
 			local cntTxt = tostring(item.dropCount)
 			local pillW = #cntTxt >= 2 and 46 or CHAIN_BTN_W
 			cb:SetWidth(pillW)
-			cb:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
+			cb:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, -1)
 			cb.icon:SetTexture(ns.MEDIA .. (item.lootExpanded and "minus" or "plus"))
 			cb.icon:Show()
 			if item.lootExpanded then
@@ -373,8 +462,13 @@ local function RenderRow(row, item, yTop)
 			cb:Show()
 			rightPad = ROW_PAD + pillW + 6
 		end
-		PlaceRowLabels(row, 34, false, rightPad)
-		row.label:SetText((item.isRare and "|cff9ce0ff" or "|cffe8d8a8") .. (item.title or "") .. "|r")
+		row.label:ClearAllPoints()
+		row.count:ClearAllPoints()
+		row.count:SetPoint("RIGHT", row, "RIGHT", -rightPad, -1)
+		row.label:SetPoint("LEFT", row, "LEFT", 32, -1)
+		row.label:SetPoint("RIGHT", row.count, "LEFT", -6, 0)
+		row.sub:Hide()
+		row.label:SetText((item.isRare and "|cff8ce0ff" or "|cffffd870") .. (item.title or "") .. "|r")
 		local spots = item.spotCount or 0
 		local multiFloor = item.numFloors and item.numFloors > 1
 		if item.isRare then
@@ -395,39 +489,59 @@ local function RenderRow(row, item, yTop)
 		return
 	end
 
-	if item.kind == "boss_drop" then
-		local name, hex, icon, subLabel = ns.ItemDisplay(item.itemID)
-		local indentPx = 24
-		row.rewardBg:ClearAllPoints()
-		row.rewardBg:SetPoint("TOPLEFT", indentPx - 3, -1)
-		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 1)
+	if item.kind == "bcols" then
+		if row.hl then row.hl:Hide() end
+		local bc = row.bcols
 		if item.isRare then
-			row.rewardBg:SetColorTexture(0.04, 0.08, 0.13, 0.44)
+			bc.line:SetColorTexture(0.36, 0.78, 0.98, 0.30)
+			bc.rail:SetColorTexture(0.36, 0.78, 0.98, 0.36)
 		else
-			row.rewardBg:SetColorTexture(0.10, 0.08, 0.05, 0.46)
+			bc.line:SetColorTexture(0.76, 0.58, 0.24, 0.28)
+			bc.rail:SetColorTexture(0.76, 0.58, 0.24, 0.34)
+		end
+		bc:Show()
+		return
+	end
+
+	if item.kind == "boss_drop" then
+		local name, hex, icon, _, _, typeLabel, iLvl = ns.ItemDisplay(item.itemID)
+		local alt = item.dropIdx and item.dropIdx % 2 == 0
+		row.rewardBg:ClearAllPoints()
+		row.rewardBg:SetPoint("TOPLEFT", BOSS_TBL_LEFT, 0)
+		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 0)
+		if item.isRare then
+			row.rewardBg:SetColorTexture(0.04, 0.08, 0.13, alt and 0.50 or 0.32)
+			row.bossDropRail:SetColorTexture(0.36, 0.78, 0.98, 0.34)
+		else
+			row.rewardBg:SetColorTexture(0.09, 0.08, 0.06, alt and 0.46 or 0.28)
+			row.bossDropRail:SetColorTexture(0.76, 0.58, 0.24, 0.32)
 		end
 		row.rewardBg:Show()
+		row.bossDropRail:Show()
 
 		row.icon:SetSize(16, 16)
-		row.icon:SetPoint("LEFT", indentPx, 0)
+		row.icon:SetPoint("LEFT", BOSS_TBL_LEFT + 6, 0)
 		row.icon:SetTexture(icon or 134400)
 		row.icon:SetTexCoord(.08, .92, .08, .92)
 		row.icon:Show()
 
+		row.colXP:SetWidth(COL_DROP_PCT_W)
+		row.colXP:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
+		row.colLvl:SetPoint("RIGHT", row.colXP, "LEFT", -COL_GAP, 0)
+		row.colType:SetPoint("RIGHT", row.colLvl, "LEFT", -COL_STR_GAP, 0)
+		row.label:ClearAllPoints()
+		row.label:SetPoint("LEFT", row, "LEFT", BOSS_TBL_LEFT + 26, 0)
+		row.label:SetPoint("RIGHT", row.colType, "LEFT", -COL_STR_GAP, 0)
+		row.sub:Hide()
+
 		local pctTxt = ns.FormatDropPct and ns.FormatDropPct(item.dropPct) or nil
-		local rightTxt
-		if subLabel and subLabel ~= "" and pctTxt then
-			rightTxt = ("|cff9ea4b0%s|r  |cffd4b56a%s|r"):format(subLabel, pctTxt)
-		elseif pctTxt then
-			rightTxt = "|cffd4b56a" .. pctTxt .. "|r"
-		elseif subLabel and subLabel ~= "" then
-			rightTxt = "|cff9ea4b0" .. subLabel .. "|r"
-		else
-			rightTxt = "|cff9ea4b0Drop|r"
-		end
-		PlaceRowLabels(row, indentPx + 19, false)
-		row.count:SetText(rightTxt)
-		row.label:SetText(("|c%s[%s]|r"):format(hex or "ffffffff", name or ("Item #" .. tostring(item.itemID))))
+		row.label:SetText(("|c%s%s|r"):format(hex or "ffffffff", name or ("Item #" .. tostring(item.itemID))))
+		row.colType:SetText((typeLabel and typeLabel ~= "") and ("|cff9ea4b0" .. typeLabel .. "|r") or "|cff666666-|r")
+		row.colType:Show()
+		row.colLvl:SetText(iLvl and ("|cffc8ccd4" .. tostring(iLvl) .. "|r") or "|cff666666-|r")
+		row.colLvl:Show()
+		row.colXP:SetText(pctTxt and ("|cffd4b56a" .. pctTxt .. "|r") or "|cff666666-|r")
+		row.colXP:Show()
 		return
 	end
 
@@ -524,6 +638,7 @@ local function RenderRow(row, item, yTop)
 
 	if item.kind == "cstep" then
 		local i = item.i
+		local minimal = ns.db and ns.db.minimalQuestInfo == true
 		row.rewardBg:ClearAllPoints()
 		row.rewardBg:SetPoint("TOPLEFT", 18, -1)
 		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 1)
@@ -547,25 +662,55 @@ local function RenderRow(row, item, yTop)
 		PaintStateIcon(row.icon, i, item.state)
 		row.icon:Show()
 
-		-- Align cstep columns with the 4-column quest grid: Quest | Starter (link) | Lvl | XP
+		-- Align cstep columns with the 4-column quest grid (`Quest | Starter | Lvl | XP`) or compact Minimal (`Quest | Status | Lvl`)
 		row.colXP:ClearAllPoints()
 		row.colLvl:ClearAllPoints()
 		row.starterBtn:ClearAllPoints()
 		row.label:ClearAllPoints()
-		row.colXP:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
-		row.colLvl:SetPoint("RIGHT", row.colXP, "LEFT", -COL_GAP, 0)
-		row.starterBtn:SetPoint("RIGHT", row.colLvl, "LEFT", -COL_STR_GAP, 0)
+		row.count:ClearAllPoints()
+		local labelLeftAnchor, labelLeftOff
 		if item.groupCount and item.groupCount > 0 then
 			local gb = row.groupBadge
 			gb.questID = item.groupQuestID
 			ns.StyleGroupCountPill(gb, item.groupCount)
 			gb:SetPoint("LEFT", row, "LEFT", 58 + shiftX, 0)
 			gb:Show()
-			row.label:SetPoint("LEFT", gb, "RIGHT", 5, 0)
+			labelLeftAnchor, labelLeftOff = gb, 5
 		else
-			row.label:SetPoint("LEFT", row, "LEFT", 60 + shiftX, 0)
+			labelLeftAnchor, labelLeftOff = nil, 60 + shiftX
 		end
-		row.label:SetPoint("RIGHT", row.starterBtn, "LEFT", -COL_STR_GAP, 0)
+		if labelLeftAnchor then
+			row.label:SetPoint("LEFT", labelLeftAnchor, "RIGHT", labelLeftOff, 0)
+		else
+			row.label:SetPoint("LEFT", row, "LEFT", labelLeftOff, 0)
+		end
+		if minimal then
+			row.colLvl:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
+			local tagTxt = nil
+			if item.isDone then
+				tagTxt = "|cff6d8f74Done|r"
+			elseif item.state == "ready" then
+				tagTxt = "|cffffd200Ready|r"
+			elseif item.state == "log" then
+				tagTxt = "|cff7fd4ffIn Log|r"
+			elseif item.inDungeonTab and item.isCurrent and item.state == "avail" then
+				tagTxt = "|cff78e09eNext|r"
+			elseif item.inDungeonTab and item.isDungeonStep then
+				tagTxt = "|cffb993ffDungeon|r"
+			end
+			if tagTxt then
+				row.count:SetPoint("RIGHT", row.colLvl, "LEFT", -COL_GAP, 0)
+				row.count:SetText(tagTxt)
+				row.label:SetPoint("RIGHT", row.count, "LEFT", -6, 0)
+			else
+				row.label:SetPoint("RIGHT", row.colLvl, "LEFT", -COL_GAP, 0)
+			end
+		else
+			row.colXP:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
+			row.colLvl:SetPoint("RIGHT", row.colXP, "LEFT", -COL_GAP, 0)
+			row.starterBtn:SetPoint("RIGHT", row.colLvl, "LEFT", -COL_STR_GAP, 0)
+			row.label:SetPoint("RIGHT", row.starterBtn, "LEFT", -COL_STR_GAP, 0)
+		end
 		row.sub:Hide()
 
 		local cleanTitle = D.title[i] or ""
@@ -577,6 +722,16 @@ local function RenderRow(row, item, yTop)
 		local isSelected = (selPin ~= nil and (selPin == i or (D.qid[selPin] ~= 0 and D.qid[selPin] == D.qid[i])))
 			or (onTracker and stepQ ~= nil and ((focusQ ~= nil and focusQ == stepQ) or (ui.detailQuestID ~= nil and ui.detailQuestID == stepQ)))
 		local isOnQuest = onTracker and (item.state == "log" or item.state == "ready" or item.inLogQuestID ~= nil)
+		local dungStepStyle = nil
+		if item.inDungeonTab and not item.isDone then
+			if item.state == "ready" then
+				dungStepStyle = DUNG_STATUS_STYLE.ready
+			elseif item.state == "log" then
+				dungStepStyle = DUNG_STATUS_STYLE.log
+			elseif item.isCurrent and item.state == "avail" then
+				dungStepStyle = DUNG_STATUS_STYLE.chain_prog
+			end
+		end
 		if isSelected then
 			if onTracker then
 				row.selBg:SetColorTexture(0.20, 0.90, 0.42, 0.18)
@@ -592,6 +747,11 @@ local function RenderRow(row, item, yTop)
 			row.selBg:Show()
 			row.selBar:SetColorTexture(1, 0.82, 0.20, 0.86)
 			row.selBar:Show()
+		elseif dungStepStyle then
+			row.selBg:SetColorTexture(dungStepStyle.bg[1], dungStepStyle.bg[2], dungStepStyle.bg[3], dungStepStyle.bg[4])
+			row.selBg:Show()
+			row.selBar:SetColorTexture(dungStepStyle.bar[1], dungStepStyle.bar[2], dungStepStyle.bar[3], dungStepStyle.bar[4])
+			row.selBar:Show()
 		end
 		if item.isDone then
 			row:SetAlpha(isSelected and 0.90 or 0.66)
@@ -601,27 +761,55 @@ local function RenderRow(row, item, yTop)
 			row.icon:SetAlpha(.70)
 			local doneCol = isSelected and (onTracker and "|cff59ff73" or "|cffffd200") or "|cff777b84"
 			row.label:SetText(doneCol .. cleanTitle .. "|r")
-			row.starterBtn.lbl:SetText("|cff778899" .. starterTxt .. "|r")
-			row.colLvl:SetText(item.lvlTxt or "|cff666666-|r")
-			row.colXP:SetText(item.xpColTxt or "|cff6d8f74Done|r")
+			if not minimal then
+				row.starterBtn.lbl:SetText("|cff778899" .. starterTxt .. "|r")
+				row.colXP:SetText(item.xpColTxt or "|cff6d8f74Done|r")
+			end
 		elseif onTracker then
 			local numHex = isSelected and "ff59ff73" or (isOnQuest and "ffffdf59" or "ff98a2b0")
 			local txtHex = isSelected and "ff59ff73" or (isOnQuest and "ffffd200" or "ffd0d6de")
 			row.num:SetText(("|c%s%d.|r"):format(numHex, item.n))
 			row.label:SetText(("|c%s%s|r"):format(txtHex, cleanTitle))
-			row.starterBtn.lbl:SetText(item.starterName and ("|cff7fd4ff" .. starterTxt .. "|r") or "|cff666666-|r")
-			row.colLvl:SetText(item.lvlTxt or "|cff666666-|r")
-			row.colXP:SetText(item.xpColTxt or "|cff666666-|r")
+			if not minimal then
+				row.starterBtn.lbl:SetText(item.starterName and ("|cff7fd4ff" .. starterTxt .. "|r") or "|cff666666-|r")
+				row.colXP:SetText(item.xpColTxt or "|cff666666-|r")
+			end
+		elseif item.inDungeonTab then
+			local numHex, txtHex
+			if isSelected then
+				numHex, txtHex = "ffffdf59", "ffffd200"
+			elseif item.state == "ready" then
+				numHex, txtHex = "ffffd200", "ffb8ffca"
+			elseif item.state == "log" then
+				numHex, txtHex = "ff7fd4ff", "ffc8ecff"
+			elseif item.isCurrent and item.state == "avail" then
+				numHex, txtHex = "ffffdf59", "ff59ff73"
+			elseif item.state == "locked" then
+				numHex, txtHex = "ff8f99a6", "ffc8cfd8"
+			else
+				numHex, txtHex = "ff59ff73", "ff59ff73"
+			end
+			row.num:SetText(("|c%s%d.|r"):format(numHex, item.n))
+			local suffix = (not minimal and item.isDungeonStep) and " |cffb993ff[Dungeon]|r" or ""
+			row.label:SetText(("|c%s%s|r%s"):format(txtHex, cleanTitle, suffix))
+			if not minimal then
+				row.starterBtn.lbl:SetText(item.starterName and ("|cff7fd4ff" .. starterTxt .. "|r") or "|cff666666-|r")
+				row.colXP:SetText(item.xpColTxt or "|cff666666-|r")
+			end
 		else
 			row.num:SetText(("|c%s%d.|r"):format(item.isCurrent and "ffffdf59" or "ff59ff73", item.n))
 			row.label:SetText((isSelected and "|cffffd200" or "|cff59ff73") .. cleanTitle .. "|r")
-			row.starterBtn.lbl:SetText(item.starterName and ("|cff7fd4ff" .. starterTxt .. "|r") or "|cff666666-|r")
-			row.colLvl:SetText(item.lvlTxt or "|cff666666-|r")
-			row.colXP:SetText(item.xpColTxt or "|cff666666-|r")
+			if not minimal then
+				row.starterBtn.lbl:SetText(item.starterName and ("|cff7fd4ff" .. starterTxt .. "|r") or "|cff666666-|r")
+				row.colXP:SetText(item.xpColTxt or "|cff666666-|r")
+			end
 		end
-		row.starterBtn:Show()
+		row.colLvl:SetText(item.lvlTxt or "|cff666666-|r")
 		row.colLvl:Show()
-		row.colXP:Show()
+		if not minimal then
+			row.starterBtn:Show()
+			row.colXP:Show()
+		end
 		return
 	end
 
@@ -668,6 +856,7 @@ local function RenderRow(row, item, yTop)
 	end
 	local isOnQuest = onTracker and (not (item.hasChain and item.expanded))
 		and (item.state == "log" or item.state == "ready" or item.inLogQuestID ~= nil)
+	local dungStyle = item.dungStatus and DUNG_STATUS_STYLE[item.dungStatus.kind] or nil
 	if selected then
 		if onTracker then
 			row.selBg:SetColorTexture(0.20, 0.90, 0.42, 0.18)
@@ -682,6 +871,11 @@ local function RenderRow(row, item, yTop)
 		row.selBg:SetColorTexture(1, 0.82, 0.20, 0.10)
 		row.selBg:Show()
 		row.selBar:SetColorTexture(1, 0.82, 0.20, 0.82)
+		row.selBar:Show()
+	elseif dungStyle then
+		row.selBg:SetColorTexture(dungStyle.bg[1], dungStyle.bg[2], dungStyle.bg[3], dungStyle.bg[4])
+		row.selBg:Show()
+		row.selBar:SetColorTexture(dungStyle.bar[1], dungStyle.bar[2], dungStyle.bar[3], dungStyle.bar[4])
 		row.selBar:Show()
 	end
 
@@ -741,14 +935,28 @@ local function RenderRow(row, item, yTop)
 		else
 			row.label:SetPoint("LEFT", row, "LEFT", 26 + checkShift, 0)
 		end
-		if minimal then
-			row.label:SetPoint("RIGHT", row.colLvl, "LEFT", -COL_GAP, 0)
+		local rightAnchor = minimal and row.colLvl or row.starterBtn
+		local rightGap = minimal and COL_GAP or COL_STR_GAP
+		if dungStyle then
+			local sb = row.statusBadge
+			sb.status = item.dungStatus
+			sb.frame:SetVertexColor(dungStyle.frame[1], dungStyle.frame[2], dungStyle.frame[3], dungStyle.frame[4])
+			sb.lbl:SetText(dungStyle.text)
+			local tw = sb.lbl:GetStringWidth()
+			if type(tw) ~= "number" or issecretvalue(tw) or tw <= 0 then
+				tw = #dungStyle.plain * 6
+			end
+			sb:SetWidth(math.max(44, math.ceil(tw + 14)))
+			sb:ClearAllPoints()
+			sb:SetPoint("RIGHT", rightAnchor, "LEFT", -rightGap, 0)
+			sb:Show()
+			row.label:SetPoint("RIGHT", sb, "LEFT", -6, 0)
 		else
-			row.label:SetPoint("RIGHT", row.starterBtn, "LEFT", -COL_STR_GAP, 0)
+			row.label:SetPoint("RIGHT", rightAnchor, "LEFT", -rightGap, 0)
 		end
 		row.sub:Hide()
 
-		local rawName = D.title[i] or ""
+		local rawName = D.title[item.titlePin or i] or ""
 		local nameTxt
 		if selected then
 			nameTxt = (onTracker and "|cff59ff73" or "|cffffd200") .. rawName .. "|r"
@@ -757,6 +965,8 @@ local function RenderRow(row, item, yTop)
 		elseif item.state == "done" then
 			nameTxt = "|cff777b84" .. rawName .. "|r"
 			row.icon:SetAlpha(0.75)
+		elseif dungStyle then
+			nameTxt = "|c" .. dungStyle.titleHex .. rawName .. "|r"
 		elseif item.state == "locked" then
 			nameTxt = "|cff999999" .. rawName .. "|r"
 		else
@@ -833,10 +1043,14 @@ local function Render()
 
 	if ui.revealItemIdx then
 		local target = items[ui.revealItemIdx]
+		local pinTop = target and target.kind == "boss"
 		ui.revealItemIdx = nil
 		ui.revealPin = nil
+		ui.revealBoss = nil
 		if target then
-			if target.top < (ui.scrollPx + 24) then
+			if pinTop then
+				ui.scrollPx = math.min(maxScroll, math.max(0, target.top - 8))
+			elseif target.top < (ui.scrollPx + 24) then
 				ui.scrollPx = math.max(0, target.top - 28)
 			elseif (target.top + target.h) > (ui.scrollPx + listH - 24) then
 				ui.scrollPx = math.min(maxScroll, target.top + target.h - listH + 36)
@@ -858,7 +1072,7 @@ local function Render()
 	end
 	for k = r + 1, #ui.rows do
 		local row = ui.rows[k]
-		if tipOwner and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
+		if tipOwner and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
 			GameTooltip:Hide()
 			tipOwner = nil
 		end
@@ -884,7 +1098,7 @@ local function Render()
 	if tipOwner then
 		for k = 1, r do
 			local row = ui.rows[k]
-			if row and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
+			if row and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
 				GameTooltip:Hide()
 				local over = tipOwner:IsShown() and tipOwner:IsMouseOver()
 				if not issecretvalue(over) and over and row.item then
@@ -1003,7 +1217,8 @@ local function ApplySettingToggle(skey)
 			stitch.db.autoSwitch = not (stitch.db.autoSwitch ~= false)
 			Sound(stitch.db.autoSwitch and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
 			if ns.NotifySetting then ns.NotifySetting("autoSwitch") end
-			ns.OnLayerChanged()
+			if ns.RefreshMapStage then ns.RefreshMapStage(ns.AutoZoneMap and ns.AutoZoneMap() or nil) end
+			if ns.Refresh then ns.Refresh() else ns.OnLayerChanged() end
 		elseif skey == "stitch_openZoomed" then
 			stitch.db.openZoomed = not (stitch.db.openZoomed ~= false)
 			Sound(stitch.db.openZoomed and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
@@ -1048,6 +1263,120 @@ local function ShowRewardItemTooltip(owner, item)
 	end
 end
 
+local function ShowDungeonStatusTooltip(owner, item)
+	local ds = item and item.dungStatus
+	if not ds then return end
+	local D = ns.DATA
+	local stepTitle = (ds.stepPin and D and D.title and D.title[ds.stepPin])
+		or (item.titlePin and D and D.title and D.title[item.titlePin])
+		or (item.i and D and D.title and D.title[item.i]) or ""
+	local stepTag = (ds.step and ds.total and ds.total > 1) and (" (Step %d/%d)"):format(ds.step, ds.total) or ""
+	local canDetails = item.inLogQuestID and ns.QuestInLog and ns.QuestInLog(item.inLogQuestID)
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	if ds.kind == "ready" then
+		GameTooltip:AddLine("Ready to Turn In" .. stepTag, 1, 0.82, 0.2)
+		if stepTitle ~= "" then GameTooltip:AddLine(stepTitle, 1, 1, 1, true) end
+		GameTooltip:AddLine("You have completed this dungeon quest's objectives and can turn it in.", 0.88, 0.92, 0.88, true)
+	elseif ds.kind == "log" then
+		GameTooltip:AddLine("In Your Quest Log" .. stepTag, 0.50, 0.83, 1)
+		if stepTitle ~= "" then GameTooltip:AddLine(stepTitle, 1, 1, 1, true) end
+		GameTooltip:AddLine("You are already on this dungeon quest.", 0.88, 0.92, 0.96, true)
+	elseif ds.kind == "chain_ready" then
+		GameTooltip:AddLine("On Chain - Ready" .. stepTag, 1, 0.82, 0.2)
+		if stepTitle ~= "" then GameTooltip:AddLine("Current step: " .. stepTitle, 1, 1, 1, true) end
+		GameTooltip:AddLine("This step of the quest chain is complete and ready to turn in.", 0.88, 0.92, 0.88, true)
+	elseif ds.kind == "chain_log" then
+		GameTooltip:AddLine("On Quest Chain" .. stepTag, 0.50, 0.83, 1)
+		if stepTitle ~= "" then GameTooltip:AddLine("Current step: " .. stepTitle, 1, 1, 1, true) end
+		GameTooltip:AddLine("You are currently on this step of the dungeon quest chain.", 0.88, 0.92, 0.96, true)
+	elseif ds.kind == "chain_prog" then
+		local progTag = (ds.doneCnt and ds.total) and (" (%d/%d Done)"):format(ds.doneCnt, ds.total) or ""
+		GameTooltip:AddLine("Chain In Progress" .. progTag, 0.47, 0.88, 0.62)
+		if stepTitle ~= "" then
+			local nextTag = (ds.step and ds.total) and ("Next step (%d/%d): "):format(ds.step, ds.total) or "Next step: "
+			GameTooltip:AddLine(nextTag .. stepTitle, 1, 1, 1, true)
+		end
+		GameTooltip:AddLine("You have completed earlier steps of this chain, but the next step is not in your Quest Log yet.", 0.86, 0.92, 0.88, true)
+	end
+	local hints = {}
+	if item.hasChain then
+		hints[#hints + 1] = item.expanded and "Click [-] to collapse chain" or "Click or click [+] to expand chain"
+	end
+	if canDetails then
+		hints[#hints + 1] = "Right-click to read Quest Text"
+	end
+	if #hints > 0 then
+		GameTooltip:AddLine(table.concat(hints, "  -  "), 0.5, 0.8, 1, true)
+	end
+	GameTooltip:Show()
+end
+
+local function ShowChainStepTooltip(owner, item)
+	local D = ns.DATA
+	local pin = item and item.i
+	if not (D and pin) then return end
+	local title = D.title[pin] or ""
+	local stepTag = (item.n and item.total) and ("Step %d/%d: "):format(item.n, item.total) or ""
+	local dungTag = item.isDungeonStep and " [Dungeon]" or ""
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	GameTooltip:AddLine(stepTag .. title .. dungTag, 1, 0.82, 0.2, true)
+	if item.isDone then
+		GameTooltip:AddLine("Completed", 0.55, 0.72, 0.58)
+	elseif item.state == "ready" then
+		GameTooltip:AddLine("Ready to Turn In", 1, 0.82, 0.2)
+	elseif item.state == "log" then
+		GameTooltip:AddLine("In Your Quest Log", 0.50, 0.83, 1)
+	elseif item.state == "avail" then
+		GameTooltip:AddLine(item.isCurrent and "Available (Next Step)" or "Available", 0.45, 0.92, 0.55)
+	elseif item.state == "locked" then
+		GameTooltip:AddLine("Locked (complete earlier steps first)", 0.72, 0.74, 0.78)
+	end
+	local qid = item.trackQuestID or item.inLogQuestID or (ns.LogQuestIDForPin and ns.LogQuestIDForPin(pin)) or nil
+	local inLog = qid and ns.QuestInLog and ns.QuestInLog(qid)
+	if inLog and C_QuestLog and C_QuestLog.GetQuestObjectives then
+		local objs = C_QuestLog.GetQuestObjectives(qid)
+		if type(objs) == "table" and #objs > 0 then
+			for _, o in ipairs(objs) do
+				local txt = o and o.text
+				if type(txt) == "string" and not issecretvalue(txt) and txt ~= "" then
+					if o.finished then
+						GameTooltip:AddLine("  - " .. txt, 0.55, 0.82, 0.60, true)
+					else
+						GameTooltip:AddLine("  - " .. txt, 1, 1, 1, true)
+					end
+				end
+			end
+		end
+	end
+	if item.starterName and item.starterName ~= "" then
+		local sLine = "Starter: " .. item.starterName
+		if item.starterZone and item.starterZone ~= "" and item.starterZone ~= item.starterName then
+			sLine = sLine .. " (" .. item.starterZone .. ")"
+		end
+		GameTooltip:AddLine(sLine, 0.86, 0.88, 0.92, true)
+	elseif item.starterZone and item.starterZone ~= "" then
+		GameTooltip:AddLine("Zone: " .. item.starterZone, 0.86, 0.88, 0.92, true)
+	end
+	local endp = D.endp and D.endp[pin]
+	if endp and endp ~= 0 and D.title[endp] then
+		local eLine = "Turn in: " .. D.title[endp]
+		local ez = ns.ZoneName and ns.ZoneName(endp)
+		if ez and ez ~= "" and ez ~= D.title[endp] then
+			eLine = eLine .. " (" .. ez .. ")"
+		end
+		GameTooltip:AddLine(eLine, 0.95, 0.86, 0.62, true)
+	end
+	local onTracker = (not ui.found) and (ns.IsTrackerTab and ns.IsTrackerTab())
+	if inLog and onTracker then
+		GameTooltip:AddLine("Click: read Quest Text & show on map  -  Shift-click: waypoint", 0.5, 0.8, 1, true)
+	elseif inLog then
+		GameTooltip:AddLine("Click: show on map  -  Right-click: read Quest Text  -  Shift-click: waypoint", 0.5, 0.8, 1, true)
+	else
+		GameTooltip:AddLine("Click: show starter on map  -  Shift-click: drop waypoint", 0.5, 0.8, 1, true)
+	end
+	GameTooltip:Show()
+end
+
 local function LockIfRefTab(targetPin)
 	if ui.found or not ns.db then return false end
 	local tab = ns.db.panelTab
@@ -1062,6 +1391,7 @@ local function OpenBossOnMap(row, item, bossName)
 	Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 	if item.inView and ns.IsDungeonViewShown and ns.IsDungeonViewShown() then
 		if ns.FocusDungeonBoss then ns.FocusDungeonBoss(bossName) end
+		Render()
 		return
 	end
 	local hasPin = item.dungeonPin and item.dungeonPin ~= 0
@@ -1086,6 +1416,8 @@ local function OpenBossOnMap(row, item, bossName)
 	if not (opened and ns.IsDungeonViewShown and ns.IsDungeonViewShown()) then
 		ns.CancelOpenDungeonMap()
 		if not opened and hasPin then ns.ShowPinMap(item.dungeonPin, true, fromRef) end
+	else
+		Render()
 	end
 end
 
@@ -1096,7 +1428,7 @@ local function OnRowClick(row, button)
 	end
 	local D, db = ns.DATA, ns.db
 	local item = row.item
-	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" then return end
+	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" or item.kind == "bcols" then return end
 
 	if item.kind == "head" then
 		if item.action == "toggle_all_layers" then
@@ -1114,12 +1446,22 @@ local function OnRowClick(row, button)
 				db.layerOn[cat.id] = (not turnOff) or nil
 			end
 		end
+		if D.groups[item.gi].id == 2 and ns.HasTransportData and ns.HasTransportData() then
+			db.layerOn[ns.PORTS_LAYER_ID] = (not turnOff) or nil
+			if ns.SyncOpenMapTransports then ns.SyncOpenMapTransports() end
+		end
 		Sound(turnOff and "IG_MAINMENU_OPTION_CHECKBOX_OFF" or "IG_MAINMENU_OPTION_CHECKBOX_ON")
 		ns.Refresh()
 	elseif item.kind == "cat" then
 		local id = D.cats[item.ci].id
 		local nextOn = not ns.IsLayerCatOn(id)
 		db.layerOn[id] = nextOn or nil
+		Sound(nextOn and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+		ns.Refresh()
+	elseif item.kind == "ports_layer" then
+		local nextOn = not ns.IsLayerCatOn(ns.PORTS_LAYER_ID)
+		db.layerOn[ns.PORTS_LAYER_ID] = nextOn or nil
+		if ns.SyncOpenMapTransports then ns.SyncOpenMapTransports() end
 		Sound(nextOn and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
 		ns.Refresh()
 	elseif item.kind == "setting_check" then
@@ -1200,12 +1542,12 @@ local function OnRowClick(row, button)
 			return
 		end
 		Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+		local target = (item.isCurrent or item.state == "log" or item.state == "ready") and ns.ActivePinTarget(item.i) or item.i
 		if IsShiftKeyDown() or IsControlKeyDown() then
-			ns.SetWaypoint(item.i)
+			ns.SetWaypoint(target)
 		elseif button == "RightButton" and qid and ns.QuestInLog(qid) and ns.OpenQuestDetails then
 			ns.OpenQuestDetails(qid, item.i)
 		else
-			local target = item.isCurrent and ns.ActivePinTarget(item.i) or item.i
 			local fromRef = LockIfRefTab(target)
 			if ns.CloseDungeonView then ns.CloseDungeonView() end
 			ns.SetFocusedPin(item.i, true)
@@ -1223,7 +1565,7 @@ local function OnRowClick(row, button)
 		Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 		local icon = D.cats[D.cat[item.i]].icon
 		if IsShiftKeyDown() or IsControlKeyDown() then
-			ns.SetWaypoint(item.i)
+			ns.SetWaypoint(ns.ActivePinTarget(focusTarget))
 		elseif button == "RightButton" and qid and ns.QuestInLog(qid) and ns.OpenQuestDetails then
 			ns.OpenQuestDetails(qid, focusTarget)
 		elseif icon == "instance" and ns.OpenInstancePin then
@@ -1242,11 +1584,11 @@ local function OnRowClick(row, button)
 		elseif item.hasChain then
 			local mapTarget = ns.ActivePinTarget(focusTarget)
 			local wasSelected = ns.FocusedPin() == focusTarget
-			if ns.CloseDungeonView then ns.CloseDungeonView() end
 			local nowExpanded = (item.expanded and not wasSelected) and true or ns.ToggleChainExpanded(item.i, item.expanded)
+			local fromRef = nowExpanded and LockIfRefTab(mapTarget) or false
+			if nowExpanded and ns.CloseDungeonView then ns.CloseDungeonView() end
 			ns.SetFocusedPin(focusTarget, true)
 			if nowExpanded then
-				local fromRef = LockIfRefTab(mapTarget)
 				ns.ShowPinMap(mapTarget, true, fromRef)
 			end
 			ns.OnLayerChanged()
@@ -1270,9 +1612,22 @@ MakeRow = function(r)
 	hl:SetAllPoints()
 	hl:SetAlpha(.42)
 	hl:SetBlendMode("ADD")
+	row.hl = hl
 
 	row.rewardBg = row:CreateTexture(nil, "BACKGROUND", nil, 0)
 	row.rewardBg:Hide()
+
+	row.bossTopLine = row:CreateTexture(nil, "ARTWORK")
+	row.bossTopLine:SetHeight(1)
+	row.bossTopLine:SetPoint("TOPLEFT", 4, -3)
+	row.bossTopLine:SetPoint("TOPRIGHT", -2, -3)
+	row.bossTopLine:Hide()
+
+	row.bossDropRail = row:CreateTexture(nil, "ARTWORK")
+	row.bossDropRail:SetWidth(1)
+	row.bossDropRail:SetPoint("TOPLEFT", BOSS_TBL_LEFT, 0)
+	row.bossDropRail:SetPoint("BOTTOMLEFT", BOSS_TBL_LEFT, 0)
+	row.bossDropRail:Hide()
 
 	row.selBg = row:CreateTexture(nil, "BACKGROUND", nil, 1)
 	row.selBg:SetAllPoints()
@@ -1349,6 +1704,11 @@ MakeRow = function(r)
 	row.sub:SetWordWrap(false)
 	row.count = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	row.count:SetJustifyH("RIGHT")
+	row.colType = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	row.colType:SetWidth(COL_DROP_TYPE_W)
+	row.colType:SetJustifyH("LEFT")
+	row.colType:SetWordWrap(false)
+	row.colType:Hide()
 	row.colLvl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	row.colLvl:SetWidth(COL_LVL_W)
 	row.colLvl:SetJustifyH("RIGHT")
@@ -1397,6 +1757,18 @@ MakeRow = function(r)
 			GameTooltip:AddLine(item.lootExpanded and "Hide Boss Drops" or "Show Boss Drops", 1, 0.82, 0.2)
 			GameTooltip:AddLine(("%d listed %s for %s"):format(item.dropCount, item.dropCount == 1 and "drop" or "drops", item.title or "boss"), 0.9, 0.9, 0.9, true)
 			GameTooltip:Show()
+		elseif item and item.hasChain then
+			local steps = item.chainSteps or 2
+			local doneCnt = item.chainDone or 0
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:AddLine(item.expanded and "Collapse Quest Chain" or "Expand Quest Chain", 1, 0.82, 0.2)
+			if doneCnt > 0 then
+				GameTooltip:AddLine(("%d steps (%d completed)"):format(steps, doneCnt), 0.9, 0.9, 0.9, true)
+			else
+				GameTooltip:AddLine(("%d steps in this chain"):format(steps), 0.9, 0.9, 0.9, true)
+			end
+			GameTooltip:AddLine("Click to show or hide every step in this chain.", 0.5, 0.8, 1, true)
+			GameTooltip:Show()
 		end
 	end)
 	cBtn:SetScript("OnLeave", function(self)
@@ -1412,6 +1784,31 @@ MakeRow = function(r)
 	gBadge:SetFrameLevel(row:GetFrameLevel() + 2)
 	gBadge:SetScript("OnClick", function(_, button) OnRowClick(row, button) end)
 	row.groupBadge = gBadge
+
+	-- Compact beveled brass status marker pill on Dungeon quest headers (`Ready`, `In Log`, `On Chain`, `In Chain`)
+	local stBadge = CreateFrame("Button", nil, row)
+	stBadge:SetSize(48, 20)
+	stBadge:SetFrameLevel(row:GetFrameLevel() + 2)
+	stBadge:RegisterForClicks("LeftButtonUp", "RightButtonUp", "Button4Up")
+	stBadge.frame = ns.AddBrassPillSlices(stBadge, "BACKGROUND", 10)
+	stBadge.hl = ns.AddBrassPillSlices(stBadge, "HIGHLIGHT", 10, "ADD", 0.32)
+	stBadge.lbl = stBadge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	stBadge.lbl:SetPoint("CENTER", 0, 0)
+	stBadge.lbl:SetJustifyH("CENTER")
+	stBadge.lbl:SetJustifyV("MIDDLE")
+	stBadge.lbl:SetWordWrap(false)
+	stBadge:SetScript("OnClick", function(_, button) OnRowClick(row, button) end)
+	stBadge:SetScript("OnEnter", function(self)
+		ShowDungeonStatusTooltip(self, row.item)
+	end)
+	stBadge:SetScript("OnLeave", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	stBadge:SetScript("OnHide", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	stBadge:Hide()
+	row.statusBadge = stBadge
 
 	-- Clickable Quest Log track checkbox on Tracker rows (toggles Objective Tracker watch in place)
 	local tBtn = CreateFrame("Button", nil, row)
@@ -1476,6 +1873,28 @@ MakeRow = function(r)
 		ns.ShowPinMap(targetPin, true, fromRef)
 		ns.RefreshIfMapHidden()
 	end)
+	sBtn:SetScript("OnEnter", function(self)
+		local item = row.item
+		if not item then return end
+		local name = item.kind == "logquest" and item.zone or item.starterName
+		local zone = item.kind == "logquest" and nil or item.starterZone
+		if not (name and name ~= "") then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine(name, 1, 0.82, 0.2, true)
+		if zone and zone ~= "" and zone ~= name then
+			GameTooltip:AddLine("Zone: " .. zone, 0.88, 0.90, 0.94, true)
+		end
+		if item.kind ~= "logquest" then
+			GameTooltip:AddLine("Click: show starter on map  -  Shift-click: drop waypoint", 0.5, 0.8, 1)
+		end
+		GameTooltip:Show()
+	end)
+	sBtn:SetScript("OnLeave", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	sBtn:SetScript("OnHide", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
 	sBtn:Hide()
 	row.starterBtn = sBtn
 
@@ -1521,6 +1940,45 @@ MakeRow = function(r)
 	qc:Hide()
 	row.qcols = qc
 
+	-- Structured 4-column boss drop table header bar (`Item | Type | Lvl | Drop`)
+	local bc = CreateFrame("Frame", nil, row)
+	bc:SetAllPoints()
+	bc:SetFrameLevel(row:GetFrameLevel() + 2)
+	local bcBg = bc:CreateTexture(nil, "BACKGROUND")
+	bcBg:SetPoint("TOPLEFT", BOSS_TBL_LEFT, 0)
+	bcBg:SetPoint("BOTTOMRIGHT", -2, 0)
+	bcBg:SetColorTexture(0.05, 0.06, 0.08, 0.78)
+	bc.line = bc:CreateTexture(nil, "ARTWORK")
+	bc.line:SetHeight(1)
+	bc.line:SetPoint("BOTTOMLEFT", BOSS_TBL_LEFT, 0)
+	bc.line:SetPoint("BOTTOMRIGHT", -2, 0)
+	bc.line:SetColorTexture(0.76, 0.58, 0.24, 0.28)
+	bc.rail = bc:CreateTexture(nil, "ARTWORK")
+	bc.rail:SetWidth(1)
+	bc.rail:SetPoint("TOPLEFT", BOSS_TBL_LEFT, 0)
+	bc.rail:SetPoint("BOTTOMLEFT", BOSS_TBL_LEFT, 0)
+	bc.rail:SetColorTexture(0.76, 0.58, 0.24, 0.34)
+	local function MakeDropColHdr(text, justify, width)
+		local fs = bc:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		if width then fs:SetWidth(width) end
+		fs:SetJustifyH(justify)
+		fs:SetWordWrap(false)
+		fs:SetTextColor(0.68, 0.70, 0.75)
+		fs:SetText(text)
+		return fs
+	end
+	bc.dropLbl = MakeDropColHdr("Drop", "RIGHT", COL_DROP_PCT_W)
+	bc.dropLbl:SetPoint("RIGHT", bc, "RIGHT", -ROW_PAD, 0)
+	bc.lvlLbl = MakeDropColHdr("Lvl", "RIGHT", COL_LVL_W)
+	bc.lvlLbl:SetPoint("RIGHT", bc.dropLbl, "LEFT", -COL_GAP, 0)
+	bc.typeLbl = MakeDropColHdr("Type", "LEFT", COL_DROP_TYPE_W)
+	bc.typeLbl:SetPoint("RIGHT", bc.lvlLbl, "LEFT", -COL_STR_GAP, 0)
+	bc.itemLbl = MakeDropColHdr("Item", "LEFT", nil)
+	bc.itemLbl:SetPoint("LEFT", bc, "LEFT", BOSS_TBL_LEFT + 6, 0)
+	bc.itemLbl:SetPoint("RIGHT", bc.typeLbl, "LEFT", -COL_STR_GAP, 0)
+	bc:Hide()
+	row.bcols = bc
+
 	row:SetScript("OnClick", OnRowClick)
 	row:SetScript("OnEnter", function(self)
 		local D = ns.DATA
@@ -1533,6 +1991,25 @@ MakeRow = function(r)
 				GameTooltip:AddLine(item.title, 1, .82, .2, true)
 				GameTooltip:Show()
 			end
+		elseif item.kind == "cstep" then
+			ShowChainStepTooltip(self, item)
+		elseif item.kind == "quest" and item.dungStatus then
+			ShowDungeonStatusTooltip(self, item)
+		elseif item.kind == "quest" and item.inDungeonTab and item.hasChain then
+			local steps = item.chainSteps or 2
+			local title = D.title[item.titlePin or item.i] or ""
+			local startTitle = item.i and D.title[item.i] or nil
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:AddLine(("%s  (%d-Step Chain)"):format(title, steps), 1, 0.82, 0.2, true)
+			if startTitle and startTitle ~= "" and startTitle ~= title then
+				local zTxt = (item.starterZone and item.starterZone ~= "") and (" (" .. item.starterZone .. ")") or ""
+				GameTooltip:AddLine("Starts with: " .. startTitle .. zTxt, 0.90, 0.92, 0.95, true)
+			elseif item.starterName and item.starterName ~= "" then
+				local zTxt = (item.starterZone and item.starterZone ~= "" and item.starterZone ~= item.starterName) and (" (" .. item.starterZone .. ")") or ""
+				GameTooltip:AddLine("Starter: " .. item.starterName .. zTxt, 0.90, 0.92, 0.95, true)
+			end
+			GameTooltip:AddLine(item.expanded and "Click [-] to collapse chain" or "Click or click [+] to inspect chain steps", 0.5, 0.8, 1, true)
+			GameTooltip:Show()
 		elseif item.kind == "reward" then
 			ShowRewardItemTooltip(self, item)
 		elseif item.kind == "boss_drop" then
@@ -1564,7 +2041,7 @@ MakeRow = function(r)
 				GameTooltip:AddLine(item.bossNote, .88, .86, .80, true)
 			end
 			if item.dropCount and item.dropCount > 0 then
-				GameTooltip:AddLine(("Listed drops: %d (click pill on right to %s)"):format(item.dropCount, item.lootExpanded and "hide" or "show"), .75, .92, .65)
+				GameTooltip:AddLine(("Drop table: %d %s (click +/- pill to %s)"):format(item.dropCount, item.dropCount == 1 and "item" or "items", item.lootExpanded and "collapse" or "expand"), .75, .92, .65)
 			end
 			if item.floorNum then
 				if item.numFloors and item.numFloors > 1 then

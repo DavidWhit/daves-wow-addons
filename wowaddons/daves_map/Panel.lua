@@ -63,7 +63,7 @@ local TAB_DEFS = {
 		key = "layers",
 		label = "Base",
 		icon = "tab_base",
-		tip = "Toggle base POI map icons (flight masters, townsfolk, rares, treasures) and adjust Map Settings.",
+		tip = "Toggle base POI map icons (flight masters, ports & zeppelins, townsfolk, rares, treasures) shown across all tabs, and adjust Map Settings.",
 	},
 	{
 		key = "tracker",
@@ -75,19 +75,44 @@ local TAB_DEFS = {
 		key = "zone",
 		label = "Zone",
 		icon = "tab_zone",
-		tip = "Browse zone quests & inline quest chains for your zone or the zone you navigate to on the map.",
+		tip = "Browse or select any zone to view its quests and inline quest chains (independent from Dungeon tab selection).",
 	},
 	{
 		key = "dungeon",
 		label = "Dungeon",
 		icon = "tab_dungeon",
-		tip = "View dungeons, floor maps, and dungeon quests for your zone or the zone you navigate to on the map.",
+		tip = "Select any dungeon or raid to view only its quests, prerequisite chains, floor map, bosses, and drop tables (independent from Zone tab).",
 	},
 }
 
 ---------------------------------------------------------------------------
 -- Chrome Layout & Prominent Reference-Layer Status Bar
 ---------------------------------------------------------------------------
+local function SyncToolbarToggles()
+	local showTracked = (ns.db and ns.db.panelTab) == "tracker"
+	if ui.trackedBtn then
+		ui.trackedBtn:SetShown(showTracked)
+		if ui.trackedBtn.SetToggleState then
+			ui.trackedBtn:SetToggleState(ns.db ~= nil and ns.db.trackerTrackedOnly == true, "Tracked", "All")
+		end
+		if not showTracked and GameTooltip:IsShown() and GameTooltip:GetOwner() == ui.trackedBtn then
+			GameTooltip:Hide()
+		end
+	end
+	if ui.minimalBtn and ui.minimalBtn.SetToggleState then
+		ui.minimalBtn:SetToggleState(ns.db ~= nil and ns.db.minimalQuestInfo == true, "Minimal", "Full")
+	end
+	if ui.search and ui.backBtn and ui.minimalBtn then
+		local target = (showTracked and ui.trackedBtn) or ui.minimalBtn
+		if ui.searchRightAnchor ~= target then
+			ui.searchRightAnchor = target
+			ui.search:ClearAllPoints()
+			ui.search:SetPoint("LEFT", ui.backBtn, "RIGHT", 9, 0)
+			ui.search:SetPoint("RIGHT", target, "LEFT", -6, 0)
+		end
+	end
+end
+
 local function UpdateChromeLayout()
 	local D = ns.DATA
 	if not (ui.ready and D) then return end
@@ -107,12 +132,7 @@ local function UpdateChromeLayout()
 	if ui.styleBtn and ui.styleBtn.SetActive and ns.IsStyleDialogOpen then
 		ui.styleBtn:SetActive(ns.IsStyleDialogOpen())
 	end
-	if ui.trackedBtn and ui.trackedBtn.SetToggleState then
-		ui.trackedBtn:SetToggleState(ns.db ~= nil and ns.db.trackerTrackedOnly == true, "Tracked", "All")
-	end
-	if ui.minimalBtn and ui.minimalBtn.SetToggleState then
-		ui.minimalBtn:SetToggleState(ns.db ~= nil and ns.db.minimalQuestInfo == true, "Minimal", "Full")
-	end
+	SyncToolbarToggles()
 
 	local tab = ns.db.panelTab or "layers"
 	local searching = ui.found ~= nil
@@ -131,8 +151,26 @@ local function UpdateChromeLayout()
 	end
 
 	local curY = -30
+	local inDetails = (not searching) and (ui.detailQuestID ~= nil) and ns.QuestInLog and ns.QuestInLog(ui.detailQuestID)
+	if ui.detailQuestID and not inDetails and not searching then
+		ui.detailQuestID = nil
+		ui.detailPin = nil
+	end
+
 	ui.layerBar:Hide()
 	ui.zoneBar:Hide()
+	if ui.zoneSelect and (searching or inDetails or tab ~= "zone") then
+		if ui.zoneSelect.IsMenuOpen and ui.zoneSelect:IsMenuOpen() and ui.zoneSelect.CloseMenu then
+			ui.zoneSelect:CloseMenu()
+		end
+		ui.zoneSelect:Hide()
+	end
+	if ui.dungSelect and (searching or inDetails or tab ~= "dungeon") then
+		if ui.dungSelect.IsMenuOpen and ui.dungSelect:IsMenuOpen() and ui.dungSelect.CloseMenu then
+			ui.dungSelect:CloseMenu()
+		end
+		ui.dungSelect:Hide()
+	end
 
 	local onBaseLayer = tab == "layers" or tab == "tracker"
 	local clickQ = (onBaseLayer and ns.ActiveFocusQuest) and ns.ActiveFocusQuest() or nil
@@ -174,12 +212,6 @@ local function UpdateChromeLayout()
 		curY = curY - 34
 	end
 
-	local inDetails = (not searching) and (ui.detailQuestID ~= nil) and ns.QuestInLog and ns.QuestInLog(ui.detailQuestID)
-	if ui.detailQuestID and not inDetails and not searching then
-		ui.detailQuestID = nil
-		ui.detailPin = nil
-	end
-
 	if not searching and not inDetails and tab == "tracker" then
 		ui.zoneBar:ClearAllPoints()
 		ui.zoneBar:SetPoint("TOPLEFT", LIST_PAD, curY)
@@ -196,6 +228,21 @@ local function UpdateChromeLayout()
 		ui.zoneBar:Show()
 		curY = curY - 26
 	elseif not searching and not inDetails and tab == "zone" then
+		if ui.zoneSelect and ns.ZoneSelectState then
+			local selVal, selLabel = ns.ZoneSelectState()
+			ui.zoneSelectVal = selVal
+			ui.zoneSelectLabel = selLabel
+			ui.zoneSelect:ClearAllPoints()
+			ui.zoneSelect:SetPoint("TOPLEFT", LIST_PAD, curY)
+			ui.zoneSelect:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			if ui.zoneSelect.OverrideText then
+				ui.zoneSelect:OverrideText(selLabel or "Select Zone...")
+			elseif ui.zoneSelect.SetText then
+				ui.zoneSelect:SetText(selLabel or "Select Zone...")
+			end
+			ui.zoneSelect:Show()
+			curY = curY - 28
+		end
 		ui.zoneBar:ClearAllPoints()
 		ui.zoneBar:SetPoint("TOPLEFT", LIST_PAD, curY)
 		ui.zoneBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
@@ -217,27 +264,45 @@ local function UpdateChromeLayout()
 		ui.zoneBar.right:SetText(total > 0 and ("%d/%d (%d%%)"):format(done, total, pct) or "No quests")
 		ui.zoneBar:Show()
 		curY = curY - 26
-	elseif not searching and not inDetails and tab == "dungeon" and ui.inDungeonInfo then
-		local di = ui.inDungeonInfo
-		ui.zoneBar:ClearAllPoints()
-		ui.zoneBar:SetPoint("TOPLEFT", LIST_PAD, curY)
-		ui.zoneBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
-		ui.zoneBar:SetStatusBarColor(0.45, 0.36, 0.72, 0.85)
-		local lbl = (di.isInside and "Inside: " or "Viewing: ") .. (di.name or "Dungeon")
-		if di.lo and di.lo > 0 then
-			local hi = (di.hi and di.hi > 0) and di.hi or di.lo
-			local mid = math.floor((di.lo + hi) / 2)
-			local range = di.lo == hi and tostring(di.lo) or (di.lo .. "-" .. hi)
-			lbl = ("%s |c%s(%s)|r"):format(lbl, ns.DiffHex(mid), range)
+	elseif not searching and not inDetails and tab == "dungeon" then
+		if ui.dungSelect and ns.DungeonSelectState then
+			local selKey, selLabel, _, selIsAuto = ns.DungeonSelectState()
+			ui.dungSelectKey = selKey
+			ui.dungSelectLabel = selLabel
+			ui.dungSelectIsAuto = selIsAuto == true
+			ui.dungSelect:ClearAllPoints()
+			ui.dungSelect:SetPoint("TOPLEFT", LIST_PAD, curY)
+			ui.dungSelect:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			if ui.dungSelect.OverrideText then
+				ui.dungSelect:OverrideText(selLabel or "Select Dungeon...")
+			elseif ui.dungSelect.SetText then
+				ui.dungSelect:SetText(selLabel or "Select Dungeon...")
+			end
+			ui.dungSelect:Show()
+			curY = curY - 28
 		end
-		local done, total = di.done or 0, di.total or 0
-		ui.zoneBar:SetMinMaxValues(0, math.max(1, total))
-		ui.zoneBar:SetValue(total > 0 and done or 0)
-		local pct = total > 0 and math.floor(done * 100 / total + .5) or 0
-		ui.zoneBar.left:SetText(lbl)
-		ui.zoneBar.right:SetText(total > 0 and ("%d/%d (%d%%)"):format(done, total, pct) or (di.raid and "Raid" or "Dungeon"))
-		ui.zoneBar:Show()
-		curY = curY - 26
+		if ui.inDungeonInfo then
+			local di = ui.inDungeonInfo
+			ui.zoneBar:ClearAllPoints()
+			ui.zoneBar:SetPoint("TOPLEFT", LIST_PAD, curY)
+			ui.zoneBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			ui.zoneBar:SetStatusBarColor(0.45, 0.36, 0.72, 0.85)
+			local lbl = (di.isInside and "Inside: " or (di.raid and "Raid: " or "Dungeon: ")) .. (di.name or "Dungeon")
+			if di.lo and di.lo > 0 then
+				local hi = (di.hi and di.hi > 0) and di.hi or di.lo
+				local mid = math.floor((di.lo + hi) / 2)
+				local range = di.lo == hi and tostring(di.lo) or (di.lo .. "-" .. hi)
+				lbl = ("%s |c%s(%s)|r"):format(lbl, ns.DiffHex(mid), range)
+			end
+			local done, total = di.done or 0, di.total or 0
+			ui.zoneBar:SetMinMaxValues(0, math.max(1, total))
+			ui.zoneBar:SetValue(total > 0 and done or 0)
+			local pct = total > 0 and math.floor(done * 100 / total + .5) or 0
+			ui.zoneBar.left:SetText(lbl)
+			ui.zoneBar.right:SetText(total > 0 and ("%d/%d (%d%%)"):format(done, total, pct) or (di.raid and "Raid" or "Dungeon"))
+			ui.zoneBar:Show()
+			curY = curY - 26
+		end
 	end
 
 	ui.divider:ClearAllPoints()
@@ -286,12 +351,13 @@ function ns.OnLayerChanged()
 	ui.dirtyHidden = false
 	local tab = ns.db and ns.db.panelTab or "layers"
 	if tab == "layers" and not ui.found then
-		local map = (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
+		local map = (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
 		wipe(ui.counts)
 		if map then
 			local idx = ns.PinsOnMap(map).idx
 			for _, i in ipairs(idx) do ui.counts[D.cat[i]] = (ui.counts[D.cat[i]] or 0) + 1 end
 		end
+		ui.portsCount = (map and ns.TransportCountOnMap) and ns.TransportCountOnMap(map) or 0
 	end
 	ns.BuildPanelItems()
 	UpdateChromeLayout()
@@ -608,12 +674,7 @@ local function AnchorPanelToChrome()
 	if ui.styleBtn and ui.styleBtn.SetActive and ns.IsStyleDialogOpen then
 		ui.styleBtn:SetActive(ns.IsStyleDialogOpen())
 	end
-	if ui.trackedBtn and ui.trackedBtn.SetToggleState then
-		ui.trackedBtn:SetToggleState(ns.db ~= nil and ns.db.trackerTrackedOnly == true, "Tracked", "All")
-	end
-	if ui.minimalBtn and ui.minimalBtn.SetToggleState then
-		ui.minimalBtn:SetToggleState(ns.db ~= nil and ns.db.minimalQuestInfo == true, "Minimal", "Full")
-	end
+	SyncToolbarToggles()
 end
 ns.SyncPanelDock = AnchorPanelToChrome
 
@@ -673,12 +734,7 @@ function ns.SyncStyleButton()
 	if ui.styleBtn and ui.styleBtn.SetActive and ns.IsStyleDialogOpen then
 		ui.styleBtn:SetActive(ns.IsStyleDialogOpen())
 	end
-	if ui.trackedBtn and ui.trackedBtn.SetToggleState then
-		ui.trackedBtn:SetToggleState(ns.db ~= nil and ns.db.trackerTrackedOnly == true, "Tracked", "All")
-	end
-	if ui.minimalBtn and ui.minimalBtn.SetToggleState then
-		ui.minimalBtn:SetToggleState(ns.db ~= nil and ns.db.minimalQuestInfo == true, "Minimal", "Full")
-	end
+	SyncToolbarToggles()
 end
 
 function ns.SyncPanelScrollBar(scrollPx, listH, totalH)
@@ -1065,9 +1121,9 @@ function ns.InitPanel()
 		ns.OnLayerChanged()
 	end, function()
 		if ns.db and ns.db.minimalQuestInfo == true then
-			return "Quest Info: Minimal", "Showing only quest rows (hides chains, chain steps, reward items, bosses, and Starter/XP columns).\nClick to switch back to full quest details."
+			return "Quest Info: Minimal", "Showing only quest rows (hides chains, chain steps, reward items, and Starter/XP columns).\nClick to switch back to full quest details."
 		end
-		return "Quest Info: Full", "Showing full quest chains, reward items, bosses, and Starter/XP columns.\nClick to switch to minimal quest-only view."
+		return "Quest Info: Full", "Showing full quest chains, reward items, and Starter/XP columns.\nClick to switch to minimal quest-only view."
 	end)
 	ui.minimalBtn:SetPoint("RIGHT", ui.findBtn, "LEFT", -6, 0)
 
@@ -1131,6 +1187,7 @@ function ns.InitPanel()
 	search:SetHeight(20)
 	search:SetPoint("LEFT", backBtn, "RIGHT", 9, 0)
 	search:SetPoint("RIGHT", ui.trackedBtn, "LEFT", -6, 0)
+	ui.searchRightAnchor = ui.trackedBtn
 	search:HookScript("OnTextChanged", ns.RunSearch)
 
 	local layerBar = CreateFrame("Frame", nil, content, "BackdropTemplate")
@@ -1172,6 +1229,202 @@ function ns.InitPanel()
 	zoneBar.left:SetJustifyH("LEFT")
 	zoneBar.left:SetWordWrap(false)
 	zoneBar:Hide()
+
+	-- Zone selector dropdown at the top of the Zone tab (independent from Dungeon tab selection)
+	local zoneSelect = TryTemplate("DropdownButton", nil, content, "WowStyle1DropdownTemplate")
+	if zoneSelect and zoneSelect.SetupMenu then
+		zoneSelect:SetHeight(24)
+		zoneSelect:Hide()
+		if not InCombatLockdown() and zoneSelect.RegisterForMouse then
+			zoneSelect:RegisterForMouse("LeftButtonDown", "LeftButtonUp", "Button4Up")
+		end
+		zoneSelect:HookScript("OnMouseUp", function(_, button)
+			if button == "Button4" and ns.GoBack then ns.GoBack() end
+		end)
+		local function FormatZoneEntry(item, readyByMap, logByMap)
+			local parts = {}
+			if item.lo and item.lo > 0 then
+				local hi = (item.hi and item.hi > 0) and item.hi or item.lo
+				local mid = math.floor((item.lo + hi) / 2)
+				local range = item.lo == hi and tostring(item.lo) or (item.lo .. "-" .. hi)
+				local hex = ns.DiffHex and ns.DiffHex(mid) or "ffd2b48c"
+				parts[#parts + 1] = ("|c%s[%s]|r"):format(hex, range)
+			end
+			parts[#parts + 1] = item.name or "Zone"
+			local rCnt = readyByMap and readyByMap[item.mapID] or 0
+			local lCnt = logByMap and logByMap[item.mapID] or 0
+			if rCnt > 0 then
+				parts[#parts + 1] = rCnt > 1 and ("|cffffd200[%d Ready]|r"):format(rCnt) or "|cffffd200[Ready]|r"
+			elseif lCnt > 0 then
+				parts[#parts + 1] = lCnt > 1 and ("|cff7fd4ff[%d In Log]|r"):format(lCnt) or "|cff7fd4ff[In Log]|r"
+			end
+			return table.concat(parts, " ")
+		end
+		local function IsSelectedZone(val)
+			return (ui.zoneSelectVal or "__auto__") == val
+		end
+		local function OnPickZone(val)
+			if ns.SelectZone then ns.SelectZone(val) end
+		end
+		zoneSelect:SetupMenu(function(_, root)
+			if root.SetScrollMode then root:SetScrollMode(380) end
+			local autoLbl = "Auto (Current Zone)"
+			local vz = (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
+			local zInfo = (vz and C_Map and C_Map.GetMapInfo) and C_Map.GetMapInfo(vz) or nil
+			if zInfo and type(zInfo.name) == "string" and not issecretvalue(zInfo.name) and zInfo.name ~= "" then
+				autoLbl = "Auto (Current Zone: " .. zInfo.name .. ")"
+			end
+			root:CreateRadio(autoLbl, IsSelectedZone, OnPickZone, "__auto__")
+			local all = ns.AllZones and ns.AllZones() or {}
+			local readyByMap, logByMap = nil, nil
+			if ns.ZoneLogSummary then
+				readyByMap, logByMap = ns.ZoneLogSummary()
+			end
+			local curGroup = nil
+			for _, item in ipairs(all) do
+				if item.group ~= curGroup then
+					curGroup = item.group
+					root:CreateDivider()
+					root:CreateTitle(item.groupLabel or "Zones")
+				end
+				root:CreateRadio(FormatZoneEntry(item, readyByMap, logByMap), IsSelectedZone, OnPickZone, item.mapID)
+			end
+		end)
+		ui.zoneSelect = zoneSelect
+	else
+		local zfb = TryTemplate("Button", nil, content, "UIPanelButtonTemplate") or CreateFrame("Button", nil, content)
+		zfb:SetHeight(24)
+		if not zfb.SetText then
+			zfb.text = zfb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			zfb.text:SetPoint("CENTER")
+			zfb.SetText = function(_, t) zfb.text:SetText(t) end
+		end
+		zfb:RegisterForClicks("LeftButtonUp", "Button4Up")
+		zfb:SetScript("OnClick", function(_, button)
+			if button == "Button4" then
+				if ns.GoBack then ns.GoBack() end
+				return
+			end
+			local all = ns.AllZones and ns.AllZones() or {}
+			if #all == 0 then return end
+			local nextVal = all[1].mapID
+			for idx, item in ipairs(all) do
+				if item.mapID == ui.zoneSelectVal then
+					nextVal = all[idx + 1] and all[idx + 1].mapID or "__auto__"
+					break
+				end
+			end
+			if ns.SelectZone then ns.SelectZone(nextVal) end
+		end)
+		zfb:Hide()
+		ui.zoneSelect = zfb
+	end
+
+	-- Dungeon / Raid selector dropdown at the top of the Dungeon tab (no map navigation required)
+	local dungSelect = TryTemplate("DropdownButton", nil, content, "WowStyle1DropdownTemplate")
+	if dungSelect and dungSelect.SetupMenu then
+		dungSelect:SetHeight(24)
+		dungSelect:Hide()
+		if not InCombatLockdown() and dungSelect.RegisterForMouse then
+			dungSelect:RegisterForMouse("LeftButtonDown", "LeftButtonUp", "Button4Up")
+		end
+		dungSelect:HookScript("OnMouseUp", function(_, button)
+			if button == "Button4" and ns.GoBack then ns.GoBack() end
+		end)
+		local function FormatMenuEntry(item)
+			local parts = {}
+			if item.lo and item.lo > 0 then
+				local hi = (item.hi and item.hi > 0) and item.hi or item.lo
+				local mid = math.floor((item.lo + hi) / 2)
+				local range = item.lo == hi and tostring(item.lo) or (item.lo .. "-" .. hi)
+				local hex = ns.DiffHex and ns.DiffHex(mid) or "ffd2b48c"
+				parts[#parts + 1] = ("|c%s[%s]|r"):format(hex, range)
+			end
+			parts[#parts + 1] = item.name or "Dungeon"
+			if item.zoneName and item.zoneName ~= "" then
+				parts[#parts + 1] = "|cff8c929c(" .. item.zoneName .. ")|r"
+			end
+			local tag = ns.DungeonMenuTag and ns.DungeonMenuTag(item.dungeon) or nil
+			if tag then parts[#parts + 1] = tag end
+			return table.concat(parts, " ")
+		end
+		local function IsSelectedDung(key)
+			if key == "__auto__" then
+				return ui.dungSelectIsAuto == true
+			end
+			return (not ui.dungSelectIsAuto) and ui.dungSelectKey ~= nil and ui.dungSelectKey == key
+		end
+		local function OnPickDung(key)
+			if ns.SelectDungeon then ns.SelectDungeon(key) end
+		end
+		dungSelect:SetupMenu(function(_, root)
+			if root.SetScrollMode then root:SetScrollMode(380) end
+			local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
+			local autoLbl = "Auto (Current Dungeon)"
+			if curDung and curDung.dungeon and curDung.dungeon.name then
+				autoLbl = "Auto (Inside: " .. curDung.dungeon.name .. ")"
+			else
+				local vz = (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
+				local D = ns.DATA
+				local firstD = (vz and D and D.dungeons and D.dungeons[vz] and D.dungeons[vz][1]) or nil
+				if firstD and firstD.name then
+					autoLbl = "Auto (" .. firstD.name .. ")"
+				end
+			end
+			root:CreateRadio(autoLbl, IsSelectedDung, OnPickDung, "__auto__")
+			local all = ns.AllDungeons and ns.AllDungeons() or {}
+			local hasDungs, hasRaids = false, false
+			for _, item in ipairs(all) do
+				if item.raid then hasRaids = true else hasDungs = true end
+			end
+			if hasDungs then
+				root:CreateDivider()
+				root:CreateTitle("Dungeons")
+				for _, item in ipairs(all) do
+					if not item.raid then
+						root:CreateRadio(FormatMenuEntry(item), IsSelectedDung, OnPickDung, item.key)
+					end
+				end
+			end
+			if hasRaids then
+				root:CreateDivider()
+				root:CreateTitle("Raids")
+				for _, item in ipairs(all) do
+					if item.raid then
+						root:CreateRadio(FormatMenuEntry(item), IsSelectedDung, OnPickDung, item.key)
+					end
+				end
+			end
+		end)
+		ui.dungSelect = dungSelect
+	else
+		local fb = TryTemplate("Button", nil, content, "UIPanelButtonTemplate") or CreateFrame("Button", nil, content)
+		fb:SetHeight(24)
+		if not fb.SetText then
+			fb.text = fb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fb.text:SetPoint("CENTER")
+			fb.SetText = function(_, t) fb.text:SetText(t) end
+		end
+		fb:RegisterForClicks("LeftButtonUp", "Button4Up")
+		fb:SetScript("OnClick", function(_, button)
+			if button == "Button4" then
+				if ns.GoBack then ns.GoBack() end
+				return
+			end
+			local all = ns.AllDungeons and ns.AllDungeons() or {}
+			if #all == 0 then return end
+			local nextKey = all[1].key
+			for idx, item in ipairs(all) do
+				if item.key == ui.dungSelectKey then
+					nextKey = all[idx + 1] and all[idx + 1].key or "__auto__"
+					break
+				end
+			end
+			if ns.SelectDungeon then ns.SelectDungeon(nextKey) end
+		end)
+		fb:Hide()
+		ui.dungSelect = fb
+	end
 
 	ui.divider = content:CreateTexture(nil, "ARTWORK")
 	ui.divider:SetColorTexture(1, 1, 1, 0.14)
@@ -1266,16 +1519,38 @@ function ns.InitPanel()
 	ui.ready = true
 	panel:SetScript("OnShow", function()
 		AnchorPanelToChrome()
-		if ns.ClearDungeonBrowseOther then ns.ClearDungeonBrowseOther() end
+		local layoutJitter = ui.lastHiddenAt ~= nil and (GetTime() - ui.lastHiddenAt) < 0.25
+		local ownOpen = ns.IsOwnMapOpen and ns.IsOwnMapOpen() == true
+		if not layoutJitter and not ownOpen and ns.ResetToTrackerOnOpen then
+			ns.ResetToTrackerOnOpen()
+			return
+		end
+		local clearedBrowse = (ns.ClearDungeonBrowseOther and ns.ClearDungeonBrowseOther() == true) or false
 		local onDung = ns.db and ns.db.panelTab == "dungeon"
-		if ui.dirtyHidden or #ui.items == 0 or ui.detailQuestID or onDung then
+		local onZone = ns.db and ns.db.panelTab == "zone"
+		if onDung and ns.HydrateSelectedDungeon and ns.HydrateSelectedDungeon() and ns.PinRefZone then
+			ns.PinRefZone(ns.ActiveDungeonZone and ns.ActiveDungeonZone() or nil, false)
+		end
+		if onZone and ns.HydrateSelectedZone and ns.HydrateSelectedZone() and ns.PinRefZone then
+			ns.PinRefZone(ns.ActiveZoneContext and ns.ActiveZoneContext() or nil, true)
+		end
+		if clearedBrowse and onDung and ns.Refresh then
+			ns.Refresh()
+		elseif ui.dirtyHidden or #ui.items == 0 or ui.detailQuestID or onDung then
 			ns.OnLayerChanged()
 		else
 			RefreshControls()
 		end
 	end)
 	panel:SetScript("OnHide", function()
+		ui.lastHiddenAt = GetTime()
 		if resizeState.active then StopResize(resizeState.btn, false) end
+		if ui.zoneSelect and ui.zoneSelect.IsMenuOpen and ui.zoneSelect:IsMenuOpen() and ui.zoneSelect.CloseMenu then
+			ui.zoneSelect:CloseMenu()
+		end
+		if ui.dungSelect and ui.dungSelect.IsMenuOpen and ui.dungSelect:IsMenuOpen() and ui.dungSelect.CloseMenu then
+			ui.dungSelect:CloseMenu()
+		end
 		if ui.pinBtn then ui.pinBtn:SetActive(false) end
 		if ns.DisarmPinMode then ns.DisarmPinMode() end
 		if ns.HideStyleDialog then ns.HideStyleDialog() end

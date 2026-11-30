@@ -589,6 +589,8 @@ local function EnsureDungeonIndex()
 	end
 	if state.dungQuestSet or not (ns.DATA and ns.DATA.dungeons) then return end
 	state.dungQuestSet, state.dungByNorm, state.dungZoneByNorm = {}, {}, {}
+	state.dungByQid = {}
+	local qids = ns.DATA.qid
 	local zMaps = {}
 	for zMap in pairs(ns.DATA.dungeons) do zMaps[#zMaps + 1] = zMap end
 	table.sort(zMaps)
@@ -599,7 +601,13 @@ local function EnsureDungeonIndex()
 				state.dungByNorm[k] = d
 				state.dungZoneByNorm[k] = zMap
 			end
-			for _, qi in ipairs(d.quests or {}) do state.dungQuestSet[qi] = true end
+			for _, qi in ipairs(d.quests or {}) do
+				state.dungQuestSet[qi] = true
+				local q = qids and qids[qi]
+				if q and q ~= 0 and not state.dungByQid[q] then
+					state.dungByQid[q] = d
+				end
+			end
 		end
 	end
 end
@@ -771,6 +779,238 @@ function ns.CurrentPlayerDungeon()
 	}
 end
 
+function ns.AllDungeons()
+	EnsureDungeonIndex()
+	if state.allDungeons then return state.allDungeons end
+	local byNorm = state.dungByNorm
+	if not byNorm then return {} end
+	local out = {}
+	for k, d in pairs(byNorm) do
+		local zMap = state.dungZoneByNorm and state.dungZoneByNorm[k] or nil
+		local zInfo = (zMap and C_Map and C_Map.GetMapInfo) and C_Map.GetMapInfo(zMap) or nil
+		local instID = state.instIdByNorm and state.instIdByNorm[k] or nil
+		out[#out + 1] = {
+			key = k,
+			name = d.name,
+			dungeon = d,
+			zoneMap = zMap,
+			zoneName = zInfo and zInfo.name or nil,
+			instID = instID,
+			lo = d.lo or 0,
+			hi = (d.hi and d.hi > 0) and d.hi or (d.lo or 0),
+			raid = d.raid == true,
+		}
+	end
+	table.sort(out, function(a, b)
+		if a.raid ~= b.raid then return not a.raid end
+		if a.lo ~= b.lo then return a.lo < b.lo end
+		if a.hi ~= b.hi then return a.hi < b.hi end
+		return (a.name or "") < (b.name or "")
+	end)
+	state.allDungeons = out
+	return out
+end
+
+function ns.DungeonChainScope(ch, dungPinSet, dungQidSet)
+	if not (ch and ch.steps and #ch.steps > 0) then return 0, false end
+	local D = ns.DATA
+	local lastIdx, anyDung, allDungDone = 0, false, true
+	for n, s in ipairs(ch.steps) do
+		local q = D and D.qid and D.qid[s]
+		local isDung = (dungPinSet and dungPinSet[s] == true)
+			or (q ~= nil and q ~= 0 and dungQidSet ~= nil and dungQidSet[q] == true)
+		if isDung then
+			anyDung = true
+			lastIdx = n
+			if not PinDone(s) then allDungDone = false end
+		end
+	end
+	if not anyDung then return #ch.steps, false end
+	return lastIdx, allDungDone
+end
+
+function ns.DungeonMenuTag(d)
+	if not (d and d.quests and #d.quests > 0) then return nil end
+	if not state.syncedDone then ns.SyncDoneQuests() end
+	local D = ns.DATA
+	local dungPinSet, dungQidSet = {}, {}
+	for _, qi in ipairs(d.quests) do
+		if ns.PassesPlayerFilter(qi) then
+			dungPinSet[qi] = true
+			local dq = D and D.qid and D.qid[qi]
+			if dq and dq ~= 0 then dungQidSet[dq] = true end
+		end
+	end
+	local hasReady, hasLog, hasChainReady, hasChainLog, hasChainProg = false, false, false, false, false
+	local seenChain = {}
+	for _, qi in ipairs(d.quests) do
+		if ns.PassesPlayerFilter(qi) then
+			local st = ns.PinQuestState(qi)
+			if st == "ready" then
+				hasReady = true
+				break
+			elseif st == "log" then
+				hasLog = true
+			elseif st ~= "done" then
+				local ch = BuildChain(qi)
+				if ch and #ch.steps > 1 then
+					local starter = ch.steps[1]
+					if not seenChain[starter] then
+						seenChain[starter] = true
+						local lastIdx, allDungDone = ns.DungeonChainScope(ch, dungPinSet, dungQidSet)
+						if not allDungDone and lastIdx > 1 then
+							local doneCnt = 0
+							for n = 1, lastIdx do
+								local sst = ns.PinQuestState(ch.steps[n])
+								if sst == "done" then
+									doneCnt = doneCnt + 1
+								elseif sst == "ready" then
+									hasChainReady = true
+								elseif sst == "log" then
+									hasChainLog = true
+								end
+							end
+							if doneCnt > 0 and doneCnt < lastIdx then
+								hasChainProg = true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if hasReady then return "|cffffd200[Ready]|r" end
+	if hasLog then return "|cff7fd4ff[In Log]|r" end
+	if hasChainReady then return "|cffffd200[On Chain]|r" end
+	if hasChainLog then return "|cff7fd4ff[On Chain]|r" end
+	if hasChainProg then return "|cff78e09e[In Chain]|r" end
+	return nil
+end
+
+local CITY_ZONE_MAPS = {
+	[1453] = true, -- Stormwind City
+	[1454] = true, -- Orgrimmar
+	[1455] = true, -- Ironforge
+	[1456] = true, -- Thunder Bluff
+	[1457] = true, -- Darnassus
+	[1458] = true, -- Undercity
+}
+
+local function ResolveZoneGroup(mapID)
+	if CITY_ZONE_MAPS[mapID] then
+		return "cities", "Cities", 3
+	end
+	local contID = nil
+	local MT = Enum and Enum.UIMapType or nil
+	if MapUtil and MapUtil.GetMapParentInfo and MT and MT.Continent then
+		local cInfo = MapUtil.GetMapParentInfo(mapID, MT.Continent, true)
+		if cInfo and type(cInfo.mapID) == "number" and not issecretvalue(cInfo.mapID) then
+			contID = cInfo.mapID
+		end
+	elseif C_Map and C_Map.GetMapInfo and MT and MT.Continent then
+		local cur = mapID
+		for _ = 1, 8 do
+			local info = cur and C_Map.GetMapInfo(cur) or nil
+			if not info then break end
+			if info.mapType == MT.Continent then
+				contID = info.mapID
+				break
+			end
+			if not info.parentMapID or info.parentMapID == 0 or info.parentMapID == cur then break end
+			cur = info.parentMapID
+		end
+	end
+	if contID == 1415 then
+		return "ek", "Eastern Kingdoms", 1
+	elseif contID == 1414 then
+		return "kalimdor", "Kalimdor", 2
+	end
+	return "other", "Other Regions", 4
+end
+
+function ns.AllZones()
+	if state.allZones then return state.allZones end
+	local D = ns.DATA
+	if not (D and D.zones and C_Map and C_Map.GetMapInfo) then return {} end
+	local out = {}
+	for mapID, bracket in pairs(D.zones) do
+		if type(mapID) == "number" then
+			local info = C_Map.GetMapInfo(mapID)
+			local name = info and type(info.name) == "string" and not issecretvalue(info.name) and info.name ~= "" and info.name or nil
+			if name then
+				local grp, grpLbl, grpOrd = ResolveZoneGroup(mapID)
+				local lo = type(bracket) == "table" and tonumber(bracket[1]) or 0
+				local hi = type(bracket) == "table" and tonumber(bracket[2]) or lo
+				out[#out + 1] = {
+					mapID = mapID,
+					name = name,
+					lo = lo or 0,
+					hi = (hi and hi > 0) and hi or (lo or 0),
+					group = grp,
+					groupLabel = grpLbl,
+					groupOrder = grpOrd,
+				}
+			end
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.groupOrder ~= b.groupOrder then return a.groupOrder < b.groupOrder end
+		if a.name ~= b.name then return a.name < b.name end
+		return a.mapID < b.mapID
+	end)
+	if #out > 0 then state.allZones = out end
+	return out
+end
+
+function ns.ZoneLogSummary()
+	local readyByMap, logByMap = {}, {}
+	local D = ns.DATA
+	if not (D and D.zones and C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then
+		return readyByMap, logByMap
+	end
+	if not state.dungQuestPins then
+		local set = {}
+		for _, list in pairs(D.dungeons or {}) do
+			for _, d in ipairs(list) do
+				for _, qi in ipairs(d.quests or {}) do set[qi] = true end
+			end
+		end
+		state.dungQuestPins = set
+	end
+	local dungPins = state.dungQuestPins
+	local rawN = C_QuestLog.GetNumQuestLogEntries()
+	if issecretvalue(rawN) or type(rawN) ~= "number" or rawN <= 0 then return readyByMap, logByMap end
+	for idx = 1, rawN do
+		local info = C_QuestLog.GetInfo(idx)
+		if info and not issecretvalue(info.isHeader) and not info.isHeader
+			and not issecretvalue(info.isHidden) and not info.isHidden then
+			local qid = info.questID
+			if not issecretvalue(qid) and type(qid) == "number" and qid ~= 0 then
+				local pin = ns.QuestPin and ns.QuestPin(qid) or nil
+				if not (pin and dungPins[pin]) then
+					local pMap = pin and D.map and D.map[pin] or nil
+					local zMap = (pMap and pMap ~= 0) and pMap
+						or (ns.QuestUiMapID and ns.QuestUiMapID(qid, true)) or nil
+					if zMap and D.zones[zMap] then
+						local ready = C_QuestLog.ReadyForTurnIn and C_QuestLog.ReadyForTurnIn(qid)
+						local isReady = (not issecretvalue(ready)) and ready == true
+						if not isReady and C_QuestLog.IsComplete then
+							local comp = C_QuestLog.IsComplete(qid)
+							isReady = (not issecretvalue(comp)) and comp == true
+						end
+						if isReady then
+							readyByMap[zMap] = (readyByMap[zMap] or 0) + 1
+						else
+							logByMap[zMap] = (logByMap[zMap] or 0) + 1
+						end
+					end
+				end
+			end
+		end
+	end
+	return readyByMap, logByMap
+end
+
 local function RequestQuestRewardPreload(qid)
 	if type(qid) ~= "number" or qid == 0 or issecretvalue(qid) or state.reqReward[qid] then return end
 	state.reqReward[qid] = true
@@ -784,42 +1024,69 @@ local function RequestQuestRewardPreload(qid)
 	end
 end
 
-local function BuildItemSubLabel(equipLoc, itemSubType, iLvl)
-	local parts = {}
-	if type(equipLoc) == "string" and not issecretvalue(equipLoc) and equipLoc ~= "" and _G[equipLoc] then
-		parts[#parts + 1] = _G[equipLoc]
+local function BuildItemTypeLabel(equipLoc, itemType, itemSubType, classID, subclassID)
+	local slot
+	if type(equipLoc) == "string" and not issecretvalue(equipLoc) and equipLoc ~= ""
+		and equipLoc ~= "INVTYPE_NON_EQUIP_IGNORE" and _G[equipLoc] then
+		slot = _G[equipLoc]
 	end
-	if type(itemSubType) == "string" and not issecretvalue(itemSubType) and itemSubType ~= "" and itemSubType ~= parts[1] then
-		parts[#parts + 1] = itemSubType
+	local sub = (type(itemSubType) == "string" and not issecretvalue(itemSubType) and itemSubType ~= "") and itemSubType or nil
+	local typ = (type(itemType) == "string" and not issecretvalue(itemType) and itemType ~= "") and itemType or nil
+	local armorClass = (Enum and Enum.ItemClass and Enum.ItemClass.Armor) or 4
+	local genericArmor = (Enum and Enum.ItemArmorSubclass and Enum.ItemArmorSubclass.Generic) or 0
+	local isGenericArmor = (classID == armorClass and subclassID == genericArmor) or sub == "Miscellaneous"
+	if slot then
+		if equipLoc == "INVTYPE_CLOAK" or isGenericArmor or not sub or sub == slot then
+			return slot
+		end
+		if sub:find(slot, 1, true) then
+			return sub
+		end
+		local shortSub = sub:gsub("^One%-Handed%s+", ""):gsub("^Two%-Handed%s+", "")
+		if shortSub == "" or shortSub == slot then
+			return slot
+		end
+		return slot .. " - " .. shortSub
 	end
+	if sub and not isGenericArmor then
+		return sub
+	end
+	return typ or sub or ""
+end
+
+local function BuildItemSubLabel(typeLabel, iLvl)
+	local hasType = typeLabel and typeLabel ~= ""
 	if type(iLvl) == "number" and not issecretvalue(iLvl) and iLvl > 1 then
-		parts[#parts + 1] = "Lvl " .. iLvl
+		return hasType and (typeLabel .. " - Lvl " .. iLvl) or ("Lvl " .. iLvl)
 	end
-	return table.concat(parts, " - ")
+	return hasType and typeLabel or ""
 end
 
 function ns.ItemDisplay(itemID)
 	local data = ns.DATA
 	if type(itemID) ~= "number" or itemID <= 0 or issecretvalue(itemID) then return nil end
-	local name, link, quality, iLvl, _, _, itemSubType, _, equipLoc, icon = C_Item.GetItemInfo(itemID)
+	local name, link, quality, iLvl, _, itemType, itemSubType, _, equipLoc, icon, _, classID, subclassID = C_Item.GetItemInfo(itemID)
 	if type(name) == "string" and not issecretvalue(name) and name ~= "" then
 		local q = (type(quality) == "number" and not issecretvalue(quality)) and quality or 1
 		local safeLink = (type(link) == "string" and not issecretvalue(link)) and link or nil
 		local safeIcon = (icon and not issecretvalue(icon)) and icon or 134400
-		return name, QUALITY_HEX[q] or "ffffffff", safeIcon, BuildItemSubLabel(equipLoc, itemSubType, iLvl), safeLink
+		local safeLvl = (type(iLvl) == "number" and not issecretvalue(iLvl) and iLvl > 1) and iLvl or nil
+		local typeLabel = BuildItemTypeLabel(equipLoc, itemType, itemSubType, classID, subclassID)
+		return name, QUALITY_HEX[q] or "ffffffff", safeIcon, BuildItemSubLabel(typeLabel, safeLvl), safeLink, typeLabel, safeLvl
 	end
 	if C_Item.RequestLoadItemDataByID and not state.reqItem[itemID] then
 		state.reqItem[itemID], state.pendItem[itemID] = true, true
 		ns.events:RegisterEvent("ITEM_DATA_LOAD_RESULT")
 		C_Item.RequestLoadItemDataByID(itemID)
 	end
-	local _, _, subT, eqLoc, instIcon = C_Item.GetItemInfoInstant(itemID)
+	local _, instType, subT, eqLoc, instIcon, instClass, instSub = C_Item.GetItemInfoInstant(itemID)
 	local q = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(itemID)
 	local hex = (type(q) == "number" and not issecretvalue(q) and QUALITY_HEX[q]) or "ffe8d8a8"
 	local fallbackName = (data and data.iname and data.iname[itemID]) or ("Item #" .. itemID)
 	local safeIcon = (instIcon and not issecretvalue(instIcon)) and instIcon
 		or (C_Item.GetItemIconByID and C_Item.GetItemIconByID(itemID)) or 134400
-	return fallbackName, hex, safeIcon, BuildItemSubLabel(eqLoc, subT, nil), nil
+	local typeLabel = BuildItemTypeLabel(eqLoc, instType, subT, instClass, instSub)
+	return fallbackName, hex, safeIcon, BuildItemSubLabel(typeLabel, nil), nil, typeLabel, nil
 end
 
 function ns.FormatRewardSummary(ids, maxShown)
@@ -1010,27 +1277,49 @@ function ns.DungeonContextForPin(pin, preferMap)
 	local data = ns.DATA
 	if not (data and data.dungeons and pin) then return nil, nil end
 	local ch = BuildChain(pin)
-	local function MatchInZone(zMap)
+	local pinIdx = ch and ch.num and ch.num[pin] or nil
+	local function MatchInZone(zMap, exactOnly)
 		local list = zMap and data.dungeons[zMap]
-		if not list then return nil end
+		if not list then return nil, nil end
+		local bestName, bestIdx
 		for _, d in ipairs(list) do
 			for _, qi in ipairs(d.quests or {}) do
-				if qi == pin or (ch and ch.set and ch.set[qi]) then
-					return d.name
+				if qi == pin then
+					return d.name, pinIdx or 0
+				elseif not exactOnly and pinIdx and ch.num[qi] and pinIdx <= ch.num[qi] then
+					if not bestIdx or ch.num[qi] < bestIdx then
+						bestName, bestIdx = d.name, ch.num[qi]
+					end
 				end
 			end
 		end
-		return nil
+		return bestName, bestIdx
 	end
 	if preferMap then
-		local nm = MatchInZone(preferMap)
+		local nm = MatchInZone(preferMap, true)
 		if nm then return preferMap, nm end
 	end
 	for zMap in pairs(data.dungeons) do
 		if zMap ~= preferMap then
-			local nm = MatchInZone(zMap)
+			local nm = MatchInZone(zMap, true)
 			if nm then return zMap, nm end
 		end
+	end
+	if pinIdx then
+		if preferMap then
+			local nm = MatchInZone(preferMap, false)
+			if nm then return preferMap, nm end
+		end
+		local bestMap, bestName, bestIdx
+		for zMap in pairs(data.dungeons) do
+			if zMap ~= preferMap then
+				local nm, idx = MatchInZone(zMap, false)
+				if nm and (not bestIdx or idx < bestIdx) then
+					bestMap, bestName, bestIdx = zMap, nm, idx
+				end
+			end
+		end
+		if bestName then return bestMap, bestName end
 	end
 	return nil, nil
 end
@@ -1039,21 +1328,68 @@ function ns.IsDungeonQuestPin(pin, zMap)
 	local data = ns.DATA
 	if not (data and pin) then return false end
 	EnsureDungeonIndex()
+	if state.dungQuestSet and state.dungQuestSet[pin] then return true end
 	local ch = BuildChain(pin)
+	local pinIdx = ch and ch.num and ch.num[pin] or nil
 	if zMap and data.dungeons and data.dungeons[zMap] then
 		for _, d in ipairs(data.dungeons[zMap]) do
 			for _, qi in ipairs(d.quests or {}) do
-				if qi == pin or (ch and ch.set and ch.set[qi]) then return true end
+				if qi == pin or (pinIdx and ch.num[qi] and pinIdx <= ch.num[qi]) then return true end
 			end
 		end
 	end
-	if state.dungQuestSet and state.dungQuestSet[pin] then return true end
-	if ch and #ch.steps > 1 and state.dungQuestSet then
-		for _, s in ipairs(ch.steps) do
-			if state.dungQuestSet[s] then return true end
+	if pinIdx and ch and #ch.steps > 1 and state.dungQuestSet then
+		for n = pinIdx, #ch.steps do
+			if state.dungQuestSet[ch.steps[n]] then return true end
 		end
 	end
 	return false
+end
+
+local DUNGEON_QUEST_TAGS = {}
+if Enum and Enum.QuestTag then
+	if Enum.QuestTag.Dungeon then DUNGEON_QUEST_TAGS[Enum.QuestTag.Dungeon] = true end
+	if Enum.QuestTag.Raid then DUNGEON_QUEST_TAGS[Enum.QuestTag.Raid] = true end
+	if Enum.QuestTag.Raid10 then DUNGEON_QUEST_TAGS[Enum.QuestTag.Raid10] = true end
+	if Enum.QuestTag.Raid25 then DUNGEON_QUEST_TAGS[Enum.QuestTag.Raid25] = true end
+end
+
+-- Returns `isDungeon, dungName, dungPin` for a live Quest Log `questID` (optional `header` title).
+-- Matches exact dungeon/raid quests only (never outdoor prerequisite breadcrumbs).
+function ns.DungeonInfoForQuestID(questID, header)
+	if type(questID) ~= "number" or issecretvalue(questID) or questID == 0 then
+		return false, nil, nil
+	end
+	EnsureDungeonIndex()
+	local d = state.dungByQid and state.dungByQid[questID]
+	if d then
+		return true, d.name, (d.pin and d.pin ~= 0) and d.pin or nil
+	end
+	if C_QuestLog and C_QuestLog.GetQuestTagInfo then
+		local ok, tagInfo = pcall(C_QuestLog.GetQuestTagInfo, questID)
+		if ok and not issecretvalue(tagInfo) and type(tagInfo) == "table"
+			and not issecretvalue(tagInfo.tagID) and tagInfo.tagID
+			and DUNGEON_QUEST_TAGS[tagInfo.tagID] then
+			local nm = (type(header) == "string" and not issecretvalue(header) and header ~= "") and header
+				or (type(tagInfo.tagName) == "string" and not issecretvalue(tagInfo.tagName) and tagInfo.tagName ~= "" and tagInfo.tagName)
+				or "Dungeon"
+			local matched = state.dungByNorm and state.dungByNorm[NormDungKey(nm)]
+			return true, (matched and matched.name) or nm, (matched and matched.pin and matched.pin ~= 0) and matched.pin or nil
+		end
+	end
+	if type(header) == "string" and not issecretvalue(header) and header ~= "" then
+		local k = NormDungKey(header)
+		if k ~= "" then
+			local matched = state.dungByNorm and state.dungByNorm[k]
+			if matched then
+				return true, matched.name, (matched and matched.pin and matched.pin ~= 0) and matched.pin or nil
+			end
+			if state.instIdByNorm and state.instIdByNorm[k] then
+				return true, header, nil
+			end
+		end
+	end
+	return false, nil, nil
 end
 
 local PARTY_UNITS = { "party1", "party2", "party3", "party4" }
@@ -1277,8 +1613,6 @@ local function QueueItemDisplayRefresh()
 	C_Timer.After(0.12, function()
 		state.itemRefreshQueued = false
 		if ns.RefreshHoverTooltip then ns.RefreshHoverTooltip() end
-		local stitch = ns.StitchModule and ns.StitchModule()
-		if stitch and stitch.RefreshBossTooltip then stitch.RefreshBossTooltip() end
 		if ns.RenderPanelRows then ns.RenderPanelRows() end
 	end)
 end

@@ -224,15 +224,21 @@ local function AcquireChainRow(idx)
 		if not self.pin then return end
 		Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 		local stepQ = ns.LogQuestIDForPin and ns.LogQuestIDForPin(self.pin) or nil
-		if ns.CloseDungeonView then ns.CloseDungeonView() end
 		local target = ns.ActivePinTarget and ns.ActivePinTarget(self.pin) or self.pin
+		local tab = (not ui.found and ns.db) and ns.db.panelTab or nil
+		local fromRef = false
+		if (tab == "zone" or tab == "dungeon") and ns.LockRefContext then
+			ns.LockRefContext(tab, ui.zoneMap, target)
+			fromRef = true
+		end
+		if ns.CloseDungeonView then ns.CloseDungeonView() end
 		if stepQ and stepQ ~= ui.detailQuestID and ns.QuestInLog(stepQ) then
 			ns.OpenQuestDetails(stepQ, self.pin)
 			ns.SetFocusedPin(self.pin, true)
-			ns.ShowPinMap(target, true)
+			ns.ShowPinMap(target, true, fromRef)
 		else
 			ns.SetFocusedPin(self.pin, true)
-			ns.ShowPinMap(target, true)
+			ns.ShowPinMap(target, true, fromRef)
 		end
 	end)
 	dState.chainRows[idx] = r
@@ -1015,8 +1021,15 @@ function ns.InitQuestDetailsPane(content)
 			ns.SetWaypoint(self.targetPin)
 			return
 		end
+		local tab = (not ui.found and ns.db) and ns.db.panelTab or nil
+		local fromRef = false
+		if (tab == "zone" or tab == "dungeon") and ns.LockRefContext then
+			ns.LockRefContext(tab, ui.zoneMap, self.targetPin)
+			fromRef = true
+		end
 		if ns.CloseDungeonView then ns.CloseDungeonView() end
-		ns.ShowPinMap(self.targetPin, true)
+		if fromRef and ns.SetFocusedPin then ns.SetFocusedPin(self.targetPin, true) end
+		ns.ShowPinMap(self.targetPin, true, fromRef)
 	end)
 	turnBtn:Hide()
 	dState.turnInBtn = turnBtn

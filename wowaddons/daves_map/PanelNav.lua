@@ -30,7 +30,7 @@ local ui = {
 	history = {},
 	scrollByKey = {},
 	expandedChains = {},   -- [starterPin] = true | false (nil = auto-expand when player is currently on a step)
-	expandedBossLoot = {}, -- ["instID:bossName"] = true | false (nil = expanded unless Minimal quest info is on)
+	expandedBossLoot = {}, -- ["instID:bossName"] = true | false (nil = expanded by default)
 	scrollPx = 0,
 	totalH = 0,
 	lastKey = nil,
@@ -41,7 +41,9 @@ local ui = {
 	dungeonBrowseOther = nil,
 	inDungeonInfo = nil,
 	zoneContextLock = nil,
+	zoneSelectLock = nil,
 	dungeonZoneLock = nil,
+	dungeonActiveLock = nil,
 	haystack = nil,
 	trackerPinCache = {},
 	found = nil,
@@ -51,6 +53,7 @@ local ui = {
 	detailQuestID = nil,
 	detailPin = nil,
 	revealPin = nil,
+	revealBoss = nil,
 	revealItemIdx = nil,
 	syncingScroll = false,
 	ready = false,
@@ -283,11 +286,11 @@ function ns.ToggleChainExpanded(starterPin, currentlyExpanded)
 	return nextVal
 end
 
-function ns.IsBossLootExpanded(bossKey, minimal)
+function ns.IsBossLootExpanded(bossKey)
 	if not bossKey then return false end
 	local explicit = ui.expandedBossLoot[bossKey]
 	if explicit ~= nil then return explicit end
-	return not minimal
+	return true
 end
 
 function ns.ToggleBossLootExpanded(bossKey, currentlyExpanded)
@@ -544,8 +547,6 @@ function ns.OpenTrackerTab(q, preferredPin, skipPush, openDetails, detailQ)
 		ns.CloseDungeonView()
 	end
 	if ui.found then SetSearchQuiet("") end
-	ui.zoneContextLock = nil
-	ui.dungeonZoneLock = nil
 	if q ~= nil then
 		ui.trackerFocusQ = q
 	end
@@ -583,6 +584,40 @@ function ns.OpenTrackerTab(q, preferredPin, skipPush, openDetails, detailQ)
 	end
 end
 
+function ns.ResetToTrackerOnOpen()
+	if not ns.db then return end
+	ui.detailQuestID = nil
+	ui.detailPin = nil
+	-- Preserve explicit Zone/Dungeon dropdown selections while clearing transient non-select locks.
+	if not ui.zoneSelectLock then
+		ui.zoneContextLock = nil
+	end
+	if not (ui.dungeonActiveLock and ui.dungeonActiveLock.fromSelect) then
+		ui.dungeonBrowseOther = nil
+		ui.dungeonActiveLock = nil
+		ui.dungeonZoneLock = nil
+	end
+	ns.db.panelTab = "tracker"
+	ui.scrollPx = 0
+	if ns.UpdateFocus then ns.UpdateFocus(false) end
+	local refreshed = false
+	if ui.found then
+		SetSearchQuiet("")
+		refreshed = true
+	end
+	if ns.SetRefLayer and ns.SetRefLayer(nil, true, false) then
+		refreshed = true
+	end
+	if ns.UpdatePanel then ns.UpdatePanel() end
+	if not refreshed then
+		if ns.Refresh then
+			ns.Refresh()
+		elseif ns.OnLayerChanged then
+			ns.OnLayerChanged()
+		end
+	end
+end
+
 ---------------------------------------------------------------------------
 -- Navigation History (< Back), Tab Selection & Tracker Reveal
 ---------------------------------------------------------------------------
@@ -596,27 +631,51 @@ local TAB_NAMES = {
 local function CaptureNavEntry(reason)
 	local rawSearch = ui.search and ui.search:GetText()
 	local sTxt = (rawSearch and not issecretvalue(rawSearch)) and rawSearch or ""
-	local zMap = (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
+	local curTab = ns.db and ns.db.panelTab or "layers"
+	local zMap = (curTab == "zone" and ui.zoneContextLock)
+		or (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
 	local zInfo = zMap and C_Map.GetMapInfo(zMap)
+	local labelName
+	if curTab == "dungeon" then
+		labelName = (ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon and ui.dungeonActiveLock.dungeon.name)
+			or (ui.inDungeonInfo and ui.inDungeonInfo.name)
+			or ui.dungeonOpenName
+			or (zInfo and zInfo.name) or nil
+	else
+		labelName = zInfo and zInfo.name or nil
+	end
 	return {
 		reason = reason,
-		tab = ns.db and ns.db.panelTab or "layers",
+		tab = curTab,
 		refMode = ns.RefLayerMode and ns.RefLayerMode() or nil,
 		pin = ns.FocusedPin(),
 		search = sTxt,
 		key = ui.lastKey,
 		scrollPx = ui.scrollPx or 0,
 		mapState = ns.CaptureMapState and ns.CaptureMapState() or nil,
-		zoneName = zInfo and zInfo.name or nil,
+		zoneName = labelName,
 		dungeonOpen = ns.IsDungeonViewShown and ns.IsDungeonViewShown() or false,
 		dungeonPin = ui.dungeonOpenPin,
 		dungeonTitle = ui.dungeonOpenName,
 		zoneContextLock = ui.zoneContextLock,
+		zoneSelectLock = ui.zoneSelectLock,
+		selectedZoneMap = ns.db and ns.db.selectedZoneMap or nil,
 		dungeonZoneLock = ui.dungeonZoneLock,
+		dungeonActiveLock = ui.dungeonActiveLock,
+		dungeonBrowseOther = ui.dungeonBrowseOther,
+		selectedDungeonKey = ns.db and ns.db.selectedDungeonKey or nil,
 		trackerFocusQ = ui.trackerFocusQ,
 		detailQuestID = ui.detailQuestID,
 		detailPin = ui.detailPin,
 	}
+end
+
+local function SameDungeonLock(a, b)
+	if a == b then return true end
+	if not a or not b then return false end
+	return a.dungeon == b.dungeon and a.instName == b.instName
+		and (a.fromSelect == true) == (b.fromSelect == true)
+		and (a.fromZoomOut == true) == (b.fromZoomOut == true)
 end
 
 local function PushNavState(reason)
@@ -627,7 +686,10 @@ local function PushNavState(reason)
 	if top and top.tab == entry.tab and top.refMode == entry.refMode and top.pin == entry.pin
 		and top.search == entry.search and top.dungeonOpen == entry.dungeonOpen
 		and top.zoneContextLock == entry.zoneContextLock
+		and top.zoneSelectLock == entry.zoneSelectLock
 		and top.dungeonZoneLock == entry.dungeonZoneLock
+		and SameDungeonLock(top.dungeonActiveLock, entry.dungeonActiveLock)
+		and top.dungeonBrowseOther == entry.dungeonBrowseOther
 		and top.trackerFocusQ == entry.trackerFocusQ
 		and top.detailQuestID == entry.detailQuestID
 		and ((not top.mapState and not entry.mapState) or (top.mapState and entry.mapState and top.mapState.map == entry.mapState.map)) then
@@ -652,7 +714,10 @@ local function PruneSameHistoryTop()
 		if top.tab == curTab and top.refMode == curRef and top.pin == curPin
 			and (top.search or "") == sTxt and top.dungeonOpen == dungShown
 			and top.zoneContextLock == ui.zoneContextLock
+			and top.zoneSelectLock == ui.zoneSelectLock
 			and top.dungeonZoneLock == ui.dungeonZoneLock
+			and SameDungeonLock(top.dungeonActiveLock, ui.dungeonActiveLock)
+			and top.dungeonBrowseOther == ui.dungeonBrowseOther
 			and top.trackerFocusQ == ui.trackerFocusQ
 			and top.detailQuestID == ui.detailQuestID then
 			table.remove(ui.history)
@@ -679,7 +744,7 @@ local function DescribeBackTarget()
 	if not top then
 		return false, "Back", "After switching tabs, reading Quest Text, searching, or opening a dungeon floor map, click here (or press Mouse Back) to return right where you were."
 	end
-	if top.dungeonOpen and top.dungeonTitle then
+	if top.dungeonOpen and top.dungeonTitle and not dungShown then
 		return true, "Back to " .. top.dungeonTitle .. " Map", "Re-open the dungeon floor map."
 	end
 	if top.search and top.search ~= "" then
@@ -724,13 +789,25 @@ function ns.GoBack()
 	local wantRef = (ns.db.panelTab == "zone" or ns.db.panelTab == "dungeon") and ns.db.panelTab or nil
 	SetSearchQuiet(entry.search or "")
 	if entry.key then ui.scrollByKey[entry.key] = entry.scrollPx or 0 end
+	ui.zoneContextLock = entry.zoneContextLock
+	ui.zoneSelectLock = entry.zoneSelectLock
+	ui.dungeonZoneLock = entry.dungeonZoneLock
+	ui.dungeonActiveLock = entry.dungeonActiveLock
+	ui.dungeonBrowseOther = entry.dungeonBrowseOther
+	ui.invalidDungKey = nil
+	if ns.db then
+		ns.db.selectedZoneMap = entry.selectedZoneMap
+		ns.db.selectedDungeonKey = entry.selectedDungeonKey
+	end
+	if wantRef == "zone" and ns.HydrateSelectedZone then ns.HydrateSelectedZone() end
+	if wantRef == "dungeon" and ns.HydrateSelectedDungeon then ns.HydrateSelectedDungeon() end
 	if ns.SetRefLayer then ns.SetRefLayer(wantRef, true) end
-	ui.zoneContextLock = wantRef == "zone" and entry.zoneContextLock or nil
-	ui.dungeonZoneLock = wantRef == "dungeon" and entry.dungeonZoneLock or nil
 	if wantRef == "zone" and ui.zoneContextLock and ns.PinRefZone then
 		ns.PinRefZone(ui.zoneContextLock, true)
-	elseif wantRef == "dungeon" and ui.dungeonZoneLock and ns.PinRefZone then
-		ns.PinRefZone(ui.dungeonZoneLock, false)
+	elseif wantRef == "dungeon" and (ui.dungeonZoneLock or ui.dungeonActiveLock) and ns.PinRefZone then
+		ns.PinRefZone(ui.dungeonZoneLock or (ui.dungeonActiveLock and ui.dungeonActiveLock.zoneMap), false)
+	elseif ns.PinRefZone then
+		ns.PinRefZone(nil)
 	end
 	ns.SetFocusedPin(entry.pin, true)
 	ui.trackerFocusQ = entry.trackerFocusQ
@@ -743,10 +820,12 @@ function ns.GoBack()
 	end
 	if not wantRef and ns.UpdateFocus then ns.UpdateFocus(false) end
 	if entry.dungeonOpen and (entry.dungeonPin or entry.dungeonTitle) and ns.OpenInstancePin then
-		ui.dungeonOpenPin, ui.dungeonOpenName = entry.dungeonPin, entry.dungeonTitle
-		if not ns.OpenInstancePin(entry.dungeonPin, ui.panel, entry.dungeonTitle, true) and ns.RestoreMapState then
-			ui.dungeonOpenPin, ui.dungeonOpenName = nil, nil
-			ns.RestoreMapState(entry.mapState)
+		if not (dungShown and entry.dungeonTitle and entry.dungeonTitle == ui.dungeonOpenName) then
+			ui.dungeonOpenPin, ui.dungeonOpenName = entry.dungeonPin, entry.dungeonTitle
+			if not ns.OpenInstancePin(entry.dungeonPin, ui.panel, entry.dungeonTitle, true) and ns.RestoreMapState then
+				ui.dungeonOpenPin, ui.dungeonOpenName = nil, nil
+				ns.RestoreMapState(entry.mapState)
+			end
 		end
 	elseif ns.RestoreMapState then
 		ns.RestoreMapState(entry.mapState)
@@ -772,45 +851,134 @@ function ns.HasZoneContextLock()
 	return ui.zoneContextLock ~= nil
 end
 
+function ns.HasZoneSelectLock()
+	return ui.zoneSelectLock == true and ui.zoneContextLock ~= nil
+end
+
 function ns.HasDungeonContextLock()
-	return ui.dungeonZoneLock ~= nil
+	return ui.dungeonZoneLock ~= nil or ui.dungeonActiveLock ~= nil
+end
+
+function ns.HasDungeonSelectLock()
+	return ui.dungeonActiveLock ~= nil and ui.dungeonActiveLock.fromSelect == true
 end
 
 function ns.HasRefContextLock()
-	return ui.zoneContextLock ~= nil or ui.dungeonZoneLock ~= nil
+	return ui.zoneContextLock ~= nil or ui.dungeonZoneLock ~= nil or ui.dungeonActiveLock ~= nil
+end
+
+function ns.HydrateSelectedZone()
+	if not (ns.db and ns.db.selectedZoneMap) then return false end
+	if ui.zoneContextLock ~= nil then return false end
+	local zMap = ns.db.selectedZoneMap
+	if type(zMap) ~= "number" or issecretvalue(zMap) then
+		ns.db.selectedZoneMap = nil
+		return false
+	end
+	local D = ns.DATA
+	local known = (D and D.zones and D.zones[zMap] ~= nil)
+		or (C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(zMap) ~= nil)
+	if known then
+		ui.zoneContextLock = zMap
+		ui.zoneSelectLock = true
+		return true
+	end
+	return false
 end
 
 function ns.ActiveZoneContext()
 	local pinned = (ns.RefLayerMode and ns.RefLayerMode() == "zone" and ns.PinnedRefZone and ns.PinnedRefZone()) or nil
 	if pinned then return pinned end
 	if ui.zoneContextLock then return ui.zoneContextLock end
-	return (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
+	if ns.db and type(ns.db.selectedZoneMap) == "number" and not issecretvalue(ns.db.selectedZoneMap) then
+		return ns.db.selectedZoneMap
+	end
+	return (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
 end
 
 function ns.OnInstanceChanged()
 	ui.dungeonBrowseOther = nil
 	ui.inDungeonInfo = nil
 	ui.dirtyHidden = true
+	-- When entering an actual dungeon/raid instance, snap the Dungeon tab to `Inside: <Instance>`.
+	-- When exiting back outdoors, also clear any live non-`fromView` lock so the tab doesn't stay
+	-- stuck on `Inside: <Old Dungeon>`; outdoor loading screens preserve manually selected dungeons.
+	local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
+	if curDung or (ui.dungeonActiveLock and not ui.dungeonActiveLock.fromView) then
+		if ns.ClearDungeonContext then
+			ns.ClearDungeonContext()
+		else
+			ui.dungeonZoneLock = nil
+			ui.dungeonActiveLock = nil
+		end
+	end
+	if not curDung and ns.HydrateSelectedDungeon then
+		ns.HydrateSelectedDungeon()
+	end
 end
 
 function ns.ClearDungeonBrowseOther()
 	local had = ui.dungeonBrowseOther ~= nil
+	if had and ui.dungeonActiveLock and ui.dungeonActiveLock.fromSelect then
+		return false
+	end
 	ui.dungeonBrowseOther = nil
+	if had and ns.ClearDungeonContext then ns.ClearDungeonContext() end
 	return had
 end
 
-function ns.MarkDungeonBrowseOther()
-	if ui.dungeonBrowseOther then return false end
-	if not (ns.db and ns.db.panelTab == "dungeon") then return false end
-	if not (ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon()) then return false end
-	ui.dungeonBrowseOther = true
-	return true
+local function MakeDungeonContext(drec, zMap, instID, fromSelect)
+	if not drec then return nil end
+	local bosses, resolvedID = nil, instID
+	if ns.DungeonBosses then
+		bosses, resolvedID = ns.DungeonBosses(instID, drec.name)
+	end
+	return {
+		dungeon = drec,
+		zoneMap = zMap,
+		instID = resolvedID or instID,
+		instName = drec.name,
+		bosses = bosses,
+		fromView = true,
+		fromSelect = fromSelect == true,
+	}
+end
+
+local function FindDungeonByKey(wantKey)
+	if not (wantKey and ns.AllDungeons) then return nil end
+	for _, item in ipairs(ns.AllDungeons()) do
+		if item.key == wantKey and item.dungeon then
+			return item
+		end
+	end
+	return nil
+end
+
+function ns.HydrateSelectedDungeon()
+	if not (ns.db and ns.db.selectedDungeonKey) then return false end
+	if ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon then return false end
+	if ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() and not ui.dungeonBrowseOther then
+		return false
+	end
+	local wantKey = ns.db.selectedDungeonKey
+	if ui.invalidDungKey == wantKey then return false end
+	local item = FindDungeonByKey(wantKey)
+	if item then
+		ui.dungeonActiveLock = MakeDungeonContext(item.dungeon, item.zoneMap, item.instID, true)
+		ui.dungeonZoneLock = item.zoneMap
+		ui.invalidDungKey = nil
+		return true
+	end
+	if ns.DATA and ns.DATA.dungeons then
+		ui.invalidDungKey = wantKey
+	end
+	return false
 end
 
 function ns.ActiveDungeonContext()
 	local D = ns.DATA
 	local curDung = (ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon()) or nil
-	local viewZ = (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
+	local viewZ = (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
 	if ns.IsDungeonViewShown and ns.IsDungeonViewShown() and ui.dungeonOpenName then
 		local drec, zMap, instID
 		if ns.MatchDungeon then
@@ -842,35 +1010,36 @@ function ns.ActiveDungeonContext()
 			end
 		end
 		if drec then
-			local bosses, resolvedID = nil, instID
-			if ns.DungeonBosses then
-				bosses, resolvedID = ns.DungeonBosses(instID, drec.name)
-			end
-			return zMap or viewZ, {
-				dungeon = drec,
-				zoneMap = zMap or viewZ,
-				instID = resolvedID or instID,
-				instName = ui.dungeonOpenName,
-				bosses = bosses,
-				fromView = true,
-			}
+			local lockedSel = ui.dungeonActiveLock and ui.dungeonActiveLock.fromSelect and ui.dungeonActiveLock.dungeon
+			local keepSelect = lockedSel ~= nil and (lockedSel == drec
+				or (ns.NormDungKey and ns.NormDungKey(lockedSel.name) == ns.NormDungKey(drec.name)))
+			local ctx = MakeDungeonContext(drec, zMap or viewZ, instID, keepSelect)
+			ctx.instName = ui.dungeonOpenName
+			return zMap or viewZ, ctx
 		end
 	end
-	local pinned = (ns.RefLayerMode and ns.RefLayerMode() == "dungeon" and ns.PinnedRefZone and ns.PinnedRefZone()) or nil
-	local locked = pinned or ui.dungeonZoneLock
-	if locked then
-		if curDung and not ui.dungeonBrowseOther and curDung.zoneMap and locked == curDung.zoneMap then
-			return locked, curDung
-		end
-		return locked, nil
+	if ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon then
+		return ui.dungeonActiveLock.zoneMap or ui.dungeonZoneLock, ui.dungeonActiveLock
 	end
 	if curDung and not ui.dungeonBrowseOther then
 		return curDung.zoneMap, curDung
 	end
-	if viewZ and D and D.dungeons and D.dungeons[viewZ] and #D.dungeons[viewZ] > 0 then
-		return viewZ, nil
+	if ns.db and ns.db.selectedDungeonKey and ui.invalidDungKey ~= ns.db.selectedDungeonKey then
+		local item = FindDungeonByKey(ns.db.selectedDungeonKey)
+		if item then
+			return item.zoneMap, MakeDungeonContext(item.dungeon, item.zoneMap, item.instID, true)
+		end
 	end
-	return viewZ, nil
+	-- When no dungeon is selected yet, resolve a single dungeon from the locked or viewed zone
+	-- (never a multi-dungeon zone bucket) so the Dungeon tab always shows `Dungeon: <Name>`.
+	local fallbackZ = ui.dungeonZoneLock or viewZ
+	if fallbackZ and D and D.dungeons and D.dungeons[fallbackZ] and #D.dungeons[fallbackZ] > 0 then
+		local firstD = D.dungeons[fallbackZ][1]
+		if firstD then
+			return fallbackZ, MakeDungeonContext(firstD, fallbackZ, nil, false)
+		end
+	end
+	return nil, nil
 end
 
 function ns.ActiveDungeonZone()
@@ -878,12 +1047,70 @@ function ns.ActiveDungeonZone()
 	return zMap
 end
 
-function ns.LockDungeonContext(mapID)
+function ns.IsDungeonZoomOutLock()
+	return ui.dungeonActiveLock ~= nil and ui.dungeonActiveLock.fromZoomOut == true
+end
+
+function ns.LockDungeonContext(mapID, fromZoomOut)
 	local D = ns.DATA
-	local zMap = mapID or ui.zoneMap or (ns.ViewZoneMap and ns.ViewZoneMap()) or ns.CurrentMap()
-	if zMap and D and D.dungeons and D.dungeons[zMap] and #D.dungeons[zMap] > 0 then
+	if ns.HydrateSelectedDungeon then ns.HydrateSelectedDungeon() end
+	local function HasDungeons(m)
+		return m and D and D.dungeons and D.dungeons[m] and #D.dungeons[m] > 0
+	end
+	local ctxMap, activeDung
+	if not (ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon)
+		and not (ns.IsDungeonViewShown and ns.IsDungeonViewShown() and ui.dungeonOpenName)
+		and not (ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() and not ui.dungeonBrowseOther)
+		and HasDungeons(mapID) then
+		local firstD = D.dungeons[mapID][1]
+		if firstD then
+			ctxMap, activeDung = mapID, MakeDungeonContext(firstD, mapID, nil, false)
+			if fromZoomOut then activeDung.fromZoomOut = true end
+		end
+	else
+		ctxMap, activeDung = ns.ActiveDungeonContext()
+		if activeDung then
+			if not fromZoomOut then
+				activeDung.fromZoomOut = nil
+			elseif activeDung.fromView and not activeDung.fromSelect then
+				activeDung.fromZoomOut = true
+			end
+		end
+	end
+	local zMap
+	if activeDung and activeDung.dungeon then
+		ui.dungeonActiveLock = activeDung
+		if HasDungeons(activeDung.zoneMap) then
+			zMap = activeDung.zoneMap
+		elseif HasDungeons(ctxMap) then
+			zMap = ctxMap
+		elseif HasDungeons(mapID) then
+			zMap = mapID
+		else
+			zMap = activeDung.zoneMap or ctxMap or mapID
+		end
+	else
+		if HasDungeons(mapID) then
+			zMap = mapID
+		elseif HasDungeons(ctxMap) then
+			zMap = ctxMap
+		elseif HasDungeons(ui.zoneMap) then
+			zMap = ui.zoneMap
+		else
+			local vz = ns.ViewZoneMap and ns.ViewZoneMap() or nil
+			if HasDungeons(vz) then
+				zMap = vz
+			else
+				local cm = ns.CurrentMap and ns.CurrentMap() or nil
+				if HasDungeons(cm) then zMap = cm end
+			end
+		end
+	end
+	if HasDungeons(zMap) then
 		ui.dungeonZoneLock = zMap
 		if ns.PinRefZone then ns.PinRefZone(zMap, false) end
+	elseif ui.dungeonActiveLock and ns.PinRefZone then
+		ns.PinRefZone(zMap, false)
 	end
 end
 
@@ -904,12 +1131,23 @@ end
 
 function ns.ClearRefContext()
 	ui.zoneContextLock = nil
+	ui.zoneSelectLock = nil
 	ui.dungeonZoneLock = nil
+	ui.dungeonActiveLock = nil
 	if ns.PinRefZone then ns.PinRefZone(nil) end
+end
+
+function ns.ClearZoneContext()
+	ui.zoneContextLock = nil
+	ui.zoneSelectLock = nil
+	if (not ns.RefLayerMode or ns.RefLayerMode() ~= "dungeon") and ns.PinRefZone then
+		ns.PinRefZone(nil)
+	end
 end
 
 function ns.ClearDungeonContext()
 	ui.dungeonZoneLock = nil
+	ui.dungeonActiveLock = nil
 	if (not ns.RefLayerMode or ns.RefLayerMode() ~= "zone") and ns.PinRefZone then
 		ns.PinRefZone(nil)
 	end
@@ -920,6 +1158,7 @@ function ns.SwitchZoneContext(mapID)
 	PushNavState("zone_ctx")
 	Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 	ui.zoneContextLock = nil
+	ui.zoneSelectLock = nil
 	if ns.PinRefZone then ns.PinRefZone(nil) end
 	if ns.RefLayerMode and ns.RefLayerMode() == "zone" and ns.Refresh then
 		ns.Refresh()
@@ -928,16 +1167,271 @@ function ns.SwitchZoneContext(mapID)
 	end
 end
 
+function ns.ZoneSelectState()
+	local D = ns.DATA
+	local selMap = (ui.zoneSelectLock and ui.zoneContextLock)
+		or (not ui.zoneContextLock and ns.db and type(ns.db.selectedZoneMap) == "number" and not issecretvalue(ns.db.selectedZoneMap) and ns.db.selectedZoneMap)
+		or nil
+	if selMap then
+		local info = (C_Map and C_Map.GetMapInfo) and C_Map.GetMapInfo(selMap) or nil
+		local name = (info and type(info.name) == "string" and not issecretvalue(info.name) and info.name ~= "")
+			and info.name or ("Zone " .. tostring(selMap))
+		local zl = D and D.zones and D.zones[selMap]
+		if zl and zl[1] and zl[1] > 0 then
+			local hi = (zl[2] and zl[2] > 0) and zl[2] or zl[1]
+			local range = zl[1] == hi and tostring(zl[1]) or (zl[1] .. "-" .. hi)
+			name = name .. " (" .. range .. ")"
+		end
+		return selMap, "Zone: " .. name
+	end
+	local vz = ui.zoneContextLock or (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
+	local info = (vz and C_Map and C_Map.GetMapInfo) and C_Map.GetMapInfo(vz) or nil
+	if info and type(info.name) == "string" and not issecretvalue(info.name) and info.name ~= "" then
+		return "__auto__", "Auto: " .. info.name
+	end
+	return "__auto__", "Auto (Current Zone)"
+end
+
+function ns.SelectZone(target)
+	if not ns.db then return end
+	local D = ns.DATA
+	local isAuto = (not target or target == "__auto__")
+	if not isAuto then
+		if type(target) ~= "number" or issecretvalue(target) then return end
+		local known = (D and D.zones and D.zones[target] ~= nil)
+			or (C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(target) ~= nil)
+		if not known then return end
+	end
+	PushNavState("zone_select")
+	Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+	if ui.found then SetSearchQuiet("") end
+	ui.detailQuestID = nil
+	ui.detailPin = nil
+	if ns.IsDungeonViewShown and ns.IsDungeonViewShown() and ns.CloseDungeonView then
+		ns.CloseDungeonView()
+	end
+	ns.db.panelTab = "zone"
+	ns.SetFocusedPin(nil, true)
+
+	if isAuto then
+		local wasSelected = ui.zoneSelectLock == true or (ns.db.selectedZoneMap ~= nil)
+		ui.zoneContextLock = nil
+		ui.zoneSelectLock = nil
+		ns.db.selectedZoneMap = nil
+		if ns.PinRefZone then ns.PinRefZone(nil) end
+		if wasSelected and ns.ShowPlayerMap then
+			ns.ShowPlayerMap(true, true)
+		end
+		if ns.SetRefLayer and (not ns.RefLayerMode or ns.RefLayerMode() ~= "zone") then
+			ns.SetRefLayer("zone", true, true)
+		elseif ns.Refresh then
+			ns.Refresh()
+		elseif ns.OnLayerChanged then
+			ns.OnLayerChanged()
+		end
+		ui.scrollPx = 0
+		if ui.lastKey then ui.scrollByKey[ui.lastKey] = 0 end
+		if ns.RenderPanelRows then ns.RenderPanelRows() end
+		return
+	end
+
+	ui.zoneContextLock = target
+	ui.zoneSelectLock = true
+	ns.db.selectedZoneMap = target
+	if ns.SetRefLayer and (not ns.RefLayerMode or ns.RefLayerMode() ~= "zone") then
+		ns.SetRefLayer("zone", true, true)
+	end
+	if ns.PinRefZone then ns.PinRefZone(target, true) end
+	if ns.Calibrate then ns.Calibrate() end
+	if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(target, true) end
+	if ns.ShowZoneMap then ns.ShowZoneMap(target, true) end
+	if ns.Refresh then
+		ns.Refresh()
+	elseif ns.OnLayerChanged then
+		ns.OnLayerChanged()
+	end
+	ui.scrollPx = 0
+	if ui.lastKey then ui.scrollByKey[ui.lastKey] = 0 end
+	if ns.RenderPanelRows then ns.RenderPanelRows() end
+end
+
 function ns.SwitchDungeonZone(mapID)
 	if not mapID then return end
 	PushNavState("dung_zone")
 	Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 	ui.dungeonZoneLock = nil
+	ui.dungeonActiveLock = nil
 	if ns.PinRefZone then ns.PinRefZone(nil) end
 	if ns.RefLayerMode and ns.RefLayerMode() == "dungeon" and ns.Refresh then
 		ns.Refresh()
 	elseif ns.OnLayerChanged then
 		ns.OnLayerChanged()
+	end
+end
+
+function ns.DungeonSelectState()
+	local _, activeDung = ns.ActiveDungeonContext()
+	if activeDung and activeDung.dungeon then
+		local d = activeDung.dungeon
+		local key = (ns.NormDungKey and ns.NormDungKey(d.name)) or d.name
+		local isInside = not activeDung.fromView
+		local isSelected = activeDung.fromSelect == true
+		local isAuto = not isSelected
+		local hi = (d.hi and d.hi > 0) and d.hi or d.lo
+		local range = (d.lo and d.lo > 0) and ((d.lo == hi) and tostring(d.lo) or (d.lo .. "-" .. hi)) or nil
+		local prefix
+		if isInside then
+			prefix = "Inside: "
+		elseif isSelected then
+			prefix = d.raid and "Raid: " or "Dungeon: "
+		else
+			prefix = "Auto: "
+		end
+		local lbl = prefix .. (d.name or "Dungeon") .. (range and (" (" .. range .. ")") or "")
+		return isAuto and "__auto__" or key, lbl, activeDung, isAuto
+	end
+	return "__auto__", "Auto (No Dungeon)", nil, true
+end
+
+function ns.SelectDungeon(key)
+	if not ns.db then return end
+	local isInsideSnap = (key == "__inside__" or key == "__auto__" or not key)
+	local chosen
+	if not isInsideSnap then
+		local list = ns.AllDungeons and ns.AllDungeons() or nil
+		if list then
+			for _, item in ipairs(list) do
+				if item.key == key then chosen = item; break end
+			end
+		end
+		if not chosen then return end
+	end
+	PushNavState("dung_select")
+	Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+	if ui.found then SetSearchQuiet("") end
+	ui.detailQuestID = nil
+	ui.detailPin = nil
+	if ns.IsDungeonViewShown and ns.IsDungeonViewShown() and ns.CloseDungeonView then
+		ns.CloseDungeonView()
+	end
+	ns.db.panelTab = "dungeon"
+	ns.SetFocusedPin(nil, true)
+
+	local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
+	local sameAsCur = (not isInsideSnap) and curDung and curDung.dungeon and chosen and (curDung.dungeon == chosen.dungeon
+		or (ns.NormDungKey and ns.NormDungKey(curDung.dungeon.name) == chosen.key))
+
+	if isInsideSnap or sameAsCur then
+		local wasSelected = (ui.dungeonActiveLock and ui.dungeonActiveLock.fromSelect == true)
+			or (ns.db.selectedDungeonKey ~= nil)
+		ui.dungeonActiveLock = nil
+		ui.dungeonZoneLock = nil
+		ui.dungeonBrowseOther = nil
+		ui.invalidDungKey = nil
+		ns.db.selectedDungeonKey = nil
+		local instName = (curDung and curDung.dungeon and curDung.dungeon.name) or (chosen and chosen.name) or nil
+		if instName and ns.db.zoneFold then
+			ns.db.zoneFold["in:dung:" .. instName] = false
+			ns.db.zoneFold["dung:" .. instName] = false
+		end
+		if ns.PinRefZone then ns.PinRefZone(nil) end
+		if curDung and ns.HasCurrentInstanceMap and ns.HasCurrentInstanceMap() and ns.OpenCurrentInstanceMap then
+			ns.OpenCurrentInstanceMap()
+		elseif not curDung and wasSelected and ns.ShowPlayerMap then
+			ns.ShowPlayerMap(true, true)
+		end
+		if ns.SetRefLayer and (not ns.RefLayerMode or ns.RefLayerMode() ~= "dungeon") then
+			ns.SetRefLayer("dungeon", true, true)
+		elseif ns.Refresh then
+			ns.Refresh()
+		elseif ns.OnLayerChanged then
+			ns.OnLayerChanged()
+		end
+		ui.scrollPx = 0
+		if ui.lastKey then ui.scrollByKey[ui.lastKey] = 0 end
+		if ns.RenderPanelRows then ns.RenderPanelRows() end
+		return
+	end
+
+	ui.dungeonBrowseOther = (curDung ~= nil) and true or nil
+	ui.dungeonActiveLock = MakeDungeonContext(chosen.dungeon, chosen.zoneMap, chosen.instID, true)
+	ui.invalidDungKey = nil
+	ns.db.selectedDungeonKey = chosen.key
+	ui.dungeonZoneLock = chosen.zoneMap
+	if ns.db.zoneFold then
+		ns.db.zoneFold["in:dung:" .. chosen.name] = false
+		ns.db.zoneFold["dung:" .. chosen.name] = false
+	end
+	if ns.SetRefLayer and (not ns.RefLayerMode or ns.RefLayerMode() ~= "dungeon") then
+		ns.SetRefLayer("dungeon", true, true)
+	end
+	if chosen.zoneMap and ns.PinRefZone then
+		ns.PinRefZone(chosen.zoneMap, false)
+	end
+	if chosen.dungeon and chosen.dungeon.pin and chosen.dungeon.pin ~= 0 then
+		if ns.Calibrate then ns.Calibrate() end
+		if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(chosen.dungeon.pin) end
+		if ns.ShowPinMap then ns.ShowPinMap(chosen.dungeon.pin, false, true, true) end
+	elseif chosen.zoneMap and ns.ShowZoneMap then
+		if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(chosen.zoneMap, true) end
+		ns.ShowZoneMap(chosen.zoneMap, true, true)
+	end
+	if ns.Refresh then
+		ns.Refresh()
+	elseif ns.OnLayerChanged then
+		ns.OnLayerChanged()
+	end
+	ui.scrollPx = 0
+	if ui.lastKey then ui.scrollByKey[ui.lastKey] = 0 end
+	if ns.RenderPanelRows then ns.RenderPanelRows() end
+end
+
+local function SyncMapToTab(tabKey)
+	if not (WorldMapFrame and WorldMapFrame:IsShown()) then return end
+	if tabKey == "zone" then
+		if ns.HasZoneSelectLock and ns.HasZoneSelectLock() then
+			local zMap = ns.ActiveZoneContext and ns.ActiveZoneContext() or nil
+			local curVZ = (ns.ViewZoneMap and ns.ViewZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
+			if zMap and (curVZ ~= zMap or (ns.IsRefLayerZoomedOut and ns.IsRefLayerZoomedOut())) then
+				if ns.Calibrate then ns.Calibrate() end
+				if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(zMap, true) end
+				if ns.ShowZoneMap then ns.ShowZoneMap(zMap, true, true) end
+			end
+		end
+	elseif tabKey == "dungeon" then
+		local zMap, activeDung
+		if ns.ActiveDungeonContext then
+			zMap, activeDung = ns.ActiveDungeonContext()
+		end
+		local d = activeDung and activeDung.dungeon or nil
+		if activeDung and not activeDung.fromView then
+			if ns.HasCurrentInstanceMap and ns.HasCurrentInstanceMap()
+				and not (ns.IsDungeonViewShown and ns.IsDungeonViewShown())
+				and ns.OpenCurrentInstanceMap then
+				ns.OpenCurrentInstanceMap()
+			elseif d and d.pin and d.pin ~= 0 then
+				if ns.Calibrate then ns.Calibrate() end
+				if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(d.pin) end
+				if ns.ShowPinMap then ns.ShowPinMap(d.pin, false, true, true) end
+			elseif zMap and ns.ShowZoneMap then
+				if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(zMap, true) end
+				ns.ShowZoneMap(zMap, true, true)
+			end
+		elseif d and ((ns.HasDungeonSelectLock and ns.HasDungeonSelectLock()) or (ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon)) then
+			if d.pin and d.pin ~= 0 then
+				if ns.Calibrate then ns.Calibrate() end
+				if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(d.pin) end
+				if ns.ShowPinMap then ns.ShowPinMap(d.pin, false, true, true) end
+			elseif zMap and ns.ShowZoneMap then
+				if ns.NoteSidebarNavTarget then ns.NoteSidebarNavTarget(zMap, true) end
+				ns.ShowZoneMap(zMap, true, true)
+			end
+		end
+	elseif tabKey == "tracker" then
+		local fq = ns.ActiveFocusQuest and ns.ActiveFocusQuest() or nil
+		if not (fq and ns.ShowQuestFocusMap and ns.ShowQuestFocusMap(fq, true)) then
+			if ns.ShowPlayerMap then ns.ShowPlayerMap(true) end
+		end
 	end
 end
 
@@ -959,8 +1453,14 @@ function ns.SelectSidebarTab(tabKey)
 			Sound("IG_CHARACTER_INFO_TAB")
 			ui.dungeonBrowseOther = nil
 			ui.dungeonZoneLock = nil
+			ui.dungeonActiveLock = nil
+			ui.invalidDungKey = nil
+			ns.db.selectedDungeonKey = nil
 			if dungShown and ns.CloseDungeonView then ns.CloseDungeonView() end
 			if ns.PinRefZone then ns.PinRefZone(nil) end
+			if ns.HasCurrentInstanceMap and ns.HasCurrentInstanceMap() and ns.OpenCurrentInstanceMap then
+				ns.OpenCurrentInstanceMap()
+			end
 			if ns.Refresh then ns.Refresh() elseif ns.OnLayerChanged then ns.OnLayerChanged() end
 			return
 		end
@@ -970,9 +1470,18 @@ function ns.SelectSidebarTab(tabKey)
 			if ns.RefreshControls then ns.RefreshControls() end
 			return
 		end
-		if (tabKey == "zone" or tabKey == "dungeon") and ns.HasRefContextLock and ns.HasRefContextLock() then
+		if tabKey == "dungeon" and ns.HasDungeonContextLock and ns.HasDungeonContextLock()
+			and not (ns.HasDungeonSelectLock and ns.HasDungeonSelectLock()) then
 			Sound("IG_CHARACTER_INFO_TAB")
-			if ns.OnUserMapNavigate then ns.OnUserMapNavigate(false) end
+			if ns.ClearDungeonContext then ns.ClearDungeonContext() end
+			if ns.Refresh then ns.Refresh() elseif ns.OnLayerChanged then ns.OnLayerChanged() end
+			return
+		end
+		if tabKey == "zone" and ns.HasZoneContextLock and ns.HasZoneContextLock()
+			and not (ns.HasZoneSelectLock and ns.HasZoneSelectLock()) then
+			Sound("IG_CHARACTER_INFO_TAB")
+			if ns.ClearZoneContext then ns.ClearZoneContext() end
+			if ns.Refresh then ns.Refresh() elseif ns.OnLayerChanged then ns.OnLayerChanged() end
 			return
 		end
 		Sound("IG_CHARACTER_INFO_TAB")
@@ -981,9 +1490,12 @@ function ns.SelectSidebarTab(tabKey)
 			if ui.lastKey then ui.scrollByKey[ui.lastKey] = 0 end
 			if ns.RenderPanelRows then ns.RenderPanelRows() end
 		end
+		SyncMapToTab(tabKey)
 		return
 	end
 
+	local prevTab = curTab
+	local prevZoneSel = ns.HasZoneSelectLock and ns.HasZoneSelectLock()
 	PushNavState("tab")
 	ui.detailQuestID = nil
 	ui.detailPin = nil
@@ -991,9 +1503,28 @@ function ns.SelectSidebarTab(tabKey)
 	ns.db.panelTab = tabKey
 	if searching then SetSearchQuiet("") end
 	Sound("IG_CHARACTER_INFO_TAB")
-	ui.zoneContextLock = nil
-	ui.dungeonZoneLock = nil
-	if tabKey == "dungeon" then ui.dungeonBrowseOther = nil end
+	-- Keep Zone and Dungeon tab selections completely independent across tab switches.
+	if tabKey == "dungeon" then
+		if not (ui.dungeonActiveLock and ui.dungeonActiveLock.fromSelect) then
+			ui.dungeonBrowseOther = nil
+		end
+		if ns.HydrateSelectedDungeon then ns.HydrateSelectedDungeon() end
+		-- Switching from a selected Zone tab into Dungeon Auto snaps back to the player's zone
+		-- so Dungeon Auto resolves the player's dungeon instead of the Zone tab's selected zone.
+		if not (ns.HasDungeonSelectLock and ns.HasDungeonSelectLock())
+			and not (ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon())
+			and prevTab == "zone" and prevZoneSel and ns.ShowPlayerMap then
+			ns.ShowPlayerMap(true, true)
+		end
+	elseif tabKey == "zone" then
+		if ns.HydrateSelectedZone then ns.HydrateSelectedZone() end
+		-- Switching from the Dungeon tab into Zone Auto snaps back to the player's zone so
+		-- Zone Auto reflects the player's zone instead of whatever dungeon was being inspected.
+		if not (ns.HasZoneSelectLock and ns.HasZoneSelectLock())
+			and prevTab == "dungeon" and ns.ShowPlayerMap then
+			ns.ShowPlayerMap(true, true)
+		end
+	end
 	if tabKey == "zone" or tabKey == "dungeon" then
 		if not ns.SetRefLayer(tabKey, true) and ns.OnLayerChanged then
 			ns.OnLayerChanged()
@@ -1009,6 +1540,7 @@ function ns.SelectSidebarTab(tabKey)
 			end
 		end
 	end
+	SyncMapToTab(tabKey)
 end
 
 function ns.RevealQuestInPanel(pin, forceTab, _enableRefLayer, exactPin)
@@ -1030,21 +1562,66 @@ function ns.RevealQuestInPanel(pin, forceTab, _enableRefLayer, exactPin)
 	ns.db.panelTab = targetTab
 	local dMap, dName
 	if targetTab == "dungeon" and ns.DungeonContextForPin then
-		ui.zoneContextLock = nil
-		dMap, dName = ns.DungeonContextForPin(pin, zMap)
-		ui.dungeonZoneLock = (dMap and dMap ~= viewZ) and dMap or nil
+		local preferMap = ui.dungeonZoneLock or (ui.dungeonActiveLock and ui.dungeonActiveLock.zoneMap) or zMap
+		if ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon then
+			local lockedD = ui.dungeonActiveLock.dungeon
+			local pinCh = ns.ChainFor and ns.ChainFor(pin) or nil
+			local pinIdx = pinCh and pinCh.num and pinCh.num[pin] or nil
+			for _, qi in ipairs(lockedD.quests or {}) do
+				if qi == pin or (pinIdx and pinCh.num[qi] and pinIdx <= pinCh.num[qi]) then
+					dMap = ui.dungeonActiveLock.zoneMap or preferMap
+					dName = lockedD.name
+					break
+				end
+			end
+		end
+		if not dName then
+			dMap, dName = ns.DungeonContextForPin(pin, preferMap)
+		end
+		if dName then
+			local nk = ns.NormDungKey
+			local lockedD = ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon
+			local sameLock = lockedD ~= nil and ((nk and nk(dName) == nk(lockedD.name)) or dName == lockedD.name)
+			if not sameLock then
+				local drec, dm, did = ns.MatchDungeon and ns.MatchDungeon(dName) or nil
+				if drec then
+					ui.dungeonActiveLock = MakeDungeonContext(drec, dMap or dm, did, false)
+					dMap = dMap or dm
+				else
+					ui.dungeonActiveLock = nil
+				end
+				ui.invalidDungKey = nil
+				ns.db.selectedDungeonKey = nil
+			end
+		else
+			ui.dungeonActiveLock = nil
+			ui.invalidDungKey = nil
+			ns.db.selectedDungeonKey = nil
+		end
+		if dMap then
+			ui.dungeonZoneLock = dMap
+		else
+			ui.dungeonZoneLock = nil
+		end
 		local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
 		if curDung and curDung.dungeon and dName then
 			local nk = ns.NormDungKey
 			local same = nk and nk(dName) == nk(curDung.dungeon.name) or (dName == curDung.dungeon.name)
 			ui.dungeonBrowseOther = (not same) and true or nil
 		end
-	else
-		ui.dungeonZoneLock = nil
-		ui.zoneContextLock = (zMap and zMap ~= viewZ) and zMap or nil
+	elseif targetTab == "zone" then
+		local selZone = (ui.zoneSelectLock and ui.zoneContextLock) or (ns.db and ns.db.selectedZoneMap) or nil
+		if selZone and zMap == selZone then
+			ui.zoneContextLock = zMap
+			ui.zoneSelectLock = true
+		else
+			ui.zoneContextLock = (zMap and zMap ~= viewZ) and zMap or nil
+			ui.zoneSelectLock = nil
+			ns.db.selectedZoneMap = nil
+		end
 	end
 	local minimal = ns.db and ns.db.minimalQuestInfo == true
-	local ch = (not minimal) and ns.ChainFor and ns.ChainFor(pin) or nil
+	local ch = ((not minimal) or targetTab == "dungeon") and ns.ChainFor and ns.ChainFor(pin) or nil
 	local bucketState = ns.PinQuestState and ns.PinQuestState(pin) or nil
 	if ch and #ch.steps > 1 then
 		ui.expandedChains[ch.steps[1]] = true
@@ -1070,15 +1647,17 @@ function ns.RevealQuestInPanel(pin, forceTab, _enableRefLayer, exactPin)
 		if dName then
 			ns.db.zoneFold["dung:" .. dName] = false
 			ns.db.zoneFold["in:dung:" .. dName] = false
+			ns.db.zoneFold["dung:onchain:" .. dName] = false
+			ns.db.zoneFold["dung:quests:" .. dName] = false
 		end
 	end
-	ui.revealPin = (exactPin or minimal) and pin or ((ns.ResolveActiveChainPin and ns.ResolveActiveChainPin(pin)) or pin)
+	ui.revealPin = (exactPin or (minimal and targetTab ~= "dungeon")) and pin or ((ns.ResolveActiveChainPin and ns.ResolveActiveChainPin(pin)) or pin)
 	local lockMap = targetTab == "dungeon" and ui.dungeonZoneLock or ui.zoneContextLock
 	if lockMap and ns.NoteSidebarNavTarget then
-		ns.NoteSidebarNavTarget(lockMap)
+		ns.NoteSidebarNavTarget(lockMap, true)
 	end
 	if ns.UpdatePanel then ns.UpdatePanel() end
-	if not ns.SetRefLayer(targetTab, true) then
+	if not ns.SetRefLayer(targetTab, true, true) then
 		if lockMap and ns.SwitchRefZone then
 			ns.SwitchRefZone(lockMap)
 		elseif ns.PinRefZone then
@@ -1138,7 +1717,10 @@ function ns.OnDungeonViewChanged(shown, instName)
 				same = ik ~= "" and ck ~= "" and (ik == ck or ik:find(ck, 1, true) or ck:find(ik, 1, true))
 			end
 			if same then
-				ui.dungeonBrowseOther = nil
+				local selD = ui.dungeonActiveLock and ui.dungeonActiveLock.fromSelect and ui.dungeonActiveLock.dungeon
+				local selIsOther = selD ~= nil and selD ~= curDung.dungeon
+					and not (ns.NormDungKey and curDung.dungeon and ns.NormDungKey(selD.name) == ns.NormDungKey(curDung.dungeon.name))
+				ui.dungeonBrowseOther = selIsOther and true or nil
 			else
 				ui.dungeonBrowseOther = true
 			end
@@ -1165,6 +1747,55 @@ function ns.OnDungeonViewChanged(shown, instName)
 		elseif ns.RefreshControls then
 			ns.RefreshControls()
 		end
+	end
+end
+
+function ns.RevealDungeonBoss(bossName)
+	if not (ui.ready and ns.db and type(bossName) == "string" and bossName ~= "") then return end
+	local switched = (ns.db.panelTab ~= "dungeon") or (ui.found ~= nil) or (ui.detailQuestID ~= nil)
+	if switched then PushNavState("boss_pin") end
+	ui.detailQuestID = nil
+	ui.detailPin = nil
+	if ui.found then SetSearchQuiet("") end
+	ns.db.panelTab = "dungeon"
+	local _, activeDung = nil, nil
+	if ns.ActiveDungeonContext then
+		_, activeDung = ns.ActiveDungeonContext()
+	end
+	if activeDung and activeDung.dungeon then
+		local lockedD = ui.dungeonActiveLock and ui.dungeonActiveLock.dungeon
+		if lockedD then
+			local nk = ns.NormDungKey
+			local sameLock = lockedD == activeDung.dungeon
+				or (nk and nk(lockedD.name) == nk(activeDung.dungeon.name))
+			if not sameLock and ns.ClearDungeonContext then
+				ns.ClearDungeonContext()
+				ui.invalidDungKey = nil
+				ns.db.selectedDungeonKey = nil
+			end
+		elseif ui.dungeonZoneLock and activeDung.zoneMap and ui.dungeonZoneLock ~= activeDung.zoneMap then
+			if ns.ClearDungeonContext then ns.ClearDungeonContext() end
+			ui.invalidDungKey = nil
+			ns.db.selectedDungeonKey = nil
+		end
+		local dName = activeDung.dungeon.name
+		if ns.db.zoneFold and dName then
+			ns.db.zoneFold["in:dung:" .. dName] = false
+			ns.db.zoneFold["dung:" .. dName] = false
+			ns.db.zoneFold["bosses:" .. dName] = false
+		end
+		local lootKey = tostring(activeDung.instID or dName) .. ":" .. bossName
+		ui.expandedBossLoot[lootKey] = true
+	elseif ns.ClearDungeonContext then
+		ns.ClearDungeonContext()
+		ui.invalidDungKey = nil
+		ns.db.selectedDungeonKey = nil
+	end
+	ui.revealPin = nil
+	ui.revealBoss = bossName
+	if ns.UpdatePanel then ns.UpdatePanel() end
+	if not (ns.SetRefLayer and ns.SetRefLayer("dungeon", true)) then
+		if ns.OnLayerChanged then ns.OnLayerChanged() end
 	end
 end
 

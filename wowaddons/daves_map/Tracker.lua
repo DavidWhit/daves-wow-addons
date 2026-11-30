@@ -163,12 +163,19 @@ local function IsReady(q)
 	return ns.QuestReady(q)
 end
 
--- Each ready quest is moved out of Blizzard's tracker once, when it's first seen ready. Tracking it again yourself
--- sticks (it was untracked again on every quest log update, which fought you).
+-- Each ready or dungeon quest is moved out of Blizzard's tracker once, when it's first seen ready / in log.
+-- Tracking it again yourself sticks (it was untracked again on every quest log update, which fought you).
 local movedOut = {}
+local movedOutDung = {}
+local lastHeaderOf = {}
+
+local function IsDungeon(q)
+	return ns.DungeonInfoForQuestID ~= nil and ns.DungeonInfoForQuestID(q, lastHeaderOf[q]) == true
+end
 
 -- the quests in your log (plus any watched quests under collapsed/hidden Quest Log headers):
--- all of them, the set that is this zone's, the ones ready to turn in (in log order), zone names/maps, and match reasons
+-- all of them, the set that is this zone's, the ones ready to turn in, the in-progress dungeon quests
+-- (plus dungeon name/entrance pin metadata), zone names/maps, and match reasons
 local function LogQuests()
 	local names, maps = ZoneNames()
 	local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
@@ -184,10 +191,31 @@ local function LogQuests()
 			end
 		end
 	end
-	local all, here, ready, reasons = {}, {}, {}, {}
+	local all, here, ready, dung, dungMeta, reasons = {}, {}, {}, {}, {}, {}
 	local seen, headerOf = {}, {}
 	local qt = ns.db and ns.db.questTitles
 	local header
+	local function ClassifyQuest(q, qHeader)
+		local inZ, why = QuestInZone(q, maps, qHeader, names, inInstance, dungPins)
+		if inZ then here[q] = true end
+		reasons[q] = why
+		if IsReady(q) then
+			ready[#ready + 1] = q
+			movedOutDung[q] = nil
+		else
+			movedOut[q] = nil
+			local isDung, dName, dPin
+			if ns.DungeonInfoForQuestID then
+				isDung, dName, dPin = ns.DungeonInfoForQuestID(q, qHeader)
+			end
+			if isDung then
+				dung[#dung + 1] = q
+				dungMeta[q] = { name = dName or "Dungeon", pin = dPin }
+			else
+				movedOutDung[q] = nil
+			end
+		end
+	end
 	for idx = 1, ns.NumQuestLogEntries() do
 		local info = ns.QuestInfo(idx)
 		if info then
@@ -195,17 +223,17 @@ local function LogQuests()
 				header = (type(info.title) == "string" and not issecretvalue(info.title) and info.title ~= "") and info.title or nil
 			elseif type(info.questID) == "number" and not issecretvalue(info.questID) and info.questID ~= 0 then
 				local q = info.questID
-				if header then headerOf[q] = header end
+				if header then
+					headerOf[q] = header
+					lastHeaderOf[q] = header
+				end
 				if not info.isHidden then
 					seen[q] = true
 					if qt and type(info.title) == "string" and not issecretvalue(info.title) and info.title ~= "" then
 						qt[q] = info.title
 					end
 					all[#all + 1] = q
-					local inZ, why = QuestInZone(q, maps, header, names, inInstance, dungPins)
-					if inZ then here[q] = true end
-					reasons[q] = why
-					if IsReady(q) then ready[#ready + 1] = q else movedOut[q] = nil end
+					ClassifyQuest(q, header)
 				end
 			end
 		end
@@ -222,15 +250,12 @@ local function LogQuests()
 				if not isTask and not isBounty and ns.QuestInLog(q) then
 					seen[q] = true
 					all[#all + 1] = q
-					local inZ, why = QuestInZone(q, maps, headerOf[q], names, inInstance, dungPins)
-					if inZ then here[q] = true end
-					reasons[q] = why
-					if IsReady(q) then ready[#ready + 1] = q else movedOut[q] = nil end
+					ClassifyQuest(q, headerOf[q] or lastHeaderOf[q])
 				end
 			end
 		end
 	end
-	return all, here, ready, names, maps, reasons
+	return all, here, ready, dung, dungMeta, names, maps, reasons
 end
 
 ---------------------------------------------------------------------------
@@ -257,11 +282,33 @@ local function MoveReadyOut(ready)
 	if not ObjectiveTrackerFrame then return false end
 	local moved = false
 	for _, q in ipairs(ready) do
-		if not movedOut[q] and Watched(q) then
-			movedOut[q] = true
-			ns.db.pinned[q] = nil
-			Unwatch(q)
-			moved = true
+		if not movedOut[q] then
+			if Watched(q) then
+				movedOut[q] = true
+				ns.db.pinned[q] = nil
+				Unwatch(q)
+				moved = true
+			elseif not accepted[q] then
+				movedOut[q] = true
+			end
+		end
+	end
+	return moved
+end
+
+local function MoveDungeonOut(dung)
+	if not ObjectiveTrackerFrame then return false end
+	local moved = false
+	for _, q in ipairs(dung) do
+		if not movedOutDung[q] then
+			if Watched(q) then
+				movedOutDung[q] = true
+				ns.db.pinned[q] = nil
+				Unwatch(q)
+				moved = true
+			elseif not accepted[q] then
+				movedOutDung[q] = true
+			end
 		end
 	end
 	return moved
@@ -269,16 +316,18 @@ end
 
 local function TrackZoneQuests()
 	local db = ns.db
-	local all, here, ready, names = LogQuests()
-	local isReady = {}
+	local all, here, ready, dung, dungMeta, names = LogQuests()
+	local isReady, isDung = {}, {}
 	for _, q in ipairs(ready) do isReady[q] = true end
-	-- ready quests live in our section: out of Blizzard's tracker, whatever the zone
+	for _, q in ipairs(dung) do isDung[q] = true end
+	-- ready and dungeon quests live in their own collapsible sections: out of Blizzard's tracker, whatever the zone
 	MoveReadyOut(ready)
-	if not db.trackMyZone or UnitOnTaxi("player") then return end   -- on a flight the landing comes back here
-	if not next(names) then return end                               -- a loading screen: leave the tracker alone
+	MoveDungeonOut(dung)
+	if not db.trackMyZone or UnitOnTaxi("player") then return ready, dung, dungMeta end   -- on a flight the landing comes back here
+	if not next(names) then return ready, dung, dungMeta end                               -- a loading screen: leave the tracker alone
 	for _, q in ipairs(all) do
-		-- the zone tracking ignores ready quests and pinned ones (a highlighted/focused quest from another zone still untracks unless pinned)
-		if not isReady[q] and not db.pinned[q] then
+		-- the zone tracking ignores ready, dungeon, and pinned quests (a highlighted/focused quest from another zone still untracks unless pinned)
+		if not isReady[q] and not isDung[q] and not db.pinned[q] then
 			local watched = Watched(q)
 			if here[q] and not watched then
 				ourAdd[q] = true; C_Timer.After(2, function() ourAdd[q] = nil end)   -- its event, not a later one of yours
@@ -286,8 +335,12 @@ local function TrackZoneQuests()
 			elseif not here[q] and watched then ns.RemoveQuestWatch(q) end
 		end
 	end
+	return ready, dung, dungMeta
 end
-ns.TrackZoneQuests = function() TrackZoneQuests(); ns.UpdateReady() end
+ns.TrackZoneQuests = function()
+	local ready, dung, dungMeta = TrackZoneQuests()
+	ns.UpdateReady(ready, dung, dungMeta)
+end
 
 ---------------------------------------------------------------------------
 -- Pins: a pinned quest stays tracked when you change zone. A small pin sits beside each quest in Blizzard's tracker
@@ -327,7 +380,7 @@ local function PinButton(n)
 	b:SetScript("OnClick", function(self)
 		local q = self.questID
 		if not q then return end
-		if IsReady(q) then
+		if IsReady(q) or IsDungeon(q) then
 			ns.db.pinned[q] = nil
 			UpdatePins(false)
 			return
@@ -339,7 +392,7 @@ local function PinButton(n)
 		end
 		if not nowPinned then
 			if UnitOnTaxi and UnitOnTaxi("player") then
-				local _, here, _, names = LogQuests()
+				local _, here, _, _, _, names = LogQuests()
 				if ns.db.trackMyZone and next(names) and not here[q] and Watched(q) then
 					ns.RemoveQuestWatch(q)
 				end
@@ -439,7 +492,7 @@ UpdatePins = function(refreshTooltip)
 							local blockLvl = block:GetFrameLevel()
 							local badgeLvl = (type(blockLvl) == "number" and not issecretvalue(blockLvl)) and (blockLvl + 10) or nil
 							local pinBtn
-							if ns.db.trackMyZone and not IsReady(id) then
+							if ns.db.trackMyZone and not IsReady(id) and not IsDungeon(id) then
 								n = n + 1
 								local b = PinButton(n)
 								pinBtn = b
@@ -509,11 +562,17 @@ UpdatePins = function(refreshTooltip)
 end
 
 ---------------------------------------------------------------------------
--- The Ready to Turn In section
+-- Taint-free tracker sections: Dungeon Quests & Ready to Turn In
 ---------------------------------------------------------------------------
 local section, rows = nil, {}
 local ROW_H, TITLE_H = 16, 26
-local readyCollapsed = false   -- folded with its button; this session only: it opens expanded after a login or reload
+local readyCollapsed = false   -- folded with its button; this session only: opens expanded after login/reload
+local dungUI = {
+	collapsed = false,
+	allCollapsed = false,
+	rows = {},
+	subHeaders = {},
+}
 
 -- the turn-in pin for a quest from the map data (Data.lua: a quest's pin and its endp), or nil
 local function TurnInPin(q)
@@ -522,10 +581,26 @@ local function TurnInPin(q)
 	return (e and e ~= 0) and e or nil
 end
 
--- A Ready to Turn In row clicked: as a quest in Blizzard's tracker (Layer.lua: ns.QuestClicked): focused, its details
+local function HasMapCoord(p)
+	local D = ns.DATA
+	return p ~= nil and p ~= 0 and D ~= nil and D.map ~= nil and D.map[p] ~= nil and D.map[p] ~= 0
+end
+
+-- the best waypoint pin for an in-progress dungeon quest (mapped active objective/quest pin, or dungeon entrance)
+local function DungeonNavPin(q, fallbackPin)
+	local i = ns.DATA and ns.QuestPin and ns.QuestPin(q)
+	if i then
+		local t = ns.ActivePinTarget and ns.ActivePinTarget(i) or i
+		if HasMapCoord(t) then return t end
+		if HasMapCoord(i) then return i end
+	end
+	return HasMapCoord(fallbackPin) and fallbackPin or nil
+end
+
+-- A tracker section row clicked: as a quest in Blizzard's tracker (Focus.lua: ns.QuestClicked): focused, its details
 -- page open beside the map, the map centred on it; again, let go. With "Click a tracked quest to focus it" off, as
 -- Blizzard's tracker does it: focused and its details opened, not in combat (an addon can't open the map then).
--- Shift-click: our waypoint to the turn-in.
+-- Shift-click: links in chat when chat is open, otherwise drops a waypoint.
 local function ShowQuest(q)
 	if ns.QuestClicked and ns.QuestClicked(q, "toggle", true, true) ~= nil then
 		return
@@ -547,9 +622,16 @@ local function OnRowClick(row)
 	local q = row.questID
 	if not q then return end
 	if IsShiftKeyDown() then
-		if not row.turnIn then ns.Print("no turn-in location for this quest in the map data.") return end
+		if ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow() and ns.LinkQuestInChat and ns.LinkQuestInChat(q) then
+			return
+		end
+		local pin = row.turnIn or row.navPin
+		if not pin then
+			ns.Print(row.isDung and "no map location for this dungeon quest in the map data." or "no turn-in location for this quest in the map data.")
+			return
+		end
 		if WorldMapFrame and ns.InitLayer then ns.InitLayer() end   -- the waypoint uses the map layer's positions
-		if ns.Calibrate() and ns.SetWaypoint then ns.SetWaypoint(row.turnIn) end
+		if ns.Calibrate() and ns.SetWaypoint then ns.SetWaypoint(pin) end
 		return
 	end
 	ShowQuest(q)
@@ -594,6 +676,63 @@ local function Row(n)
 	end)
 	rows[n] = r
 	return r
+end
+
+local function DungSubHeader(n)
+	local fs = dungUI.subHeaders[n]
+	if fs then return fs end
+	fs = section:CreateFontString(nil, "OVERLAY")
+	fs:SetFontObject(FontObject("ObjectiveTrackerLineFont", GameFontHighlightSmall))
+	fs:SetJustifyH("LEFT")
+	fs:SetWordWrap(false)
+	dungUI.subHeaders[n] = fs
+	return fs
+end
+
+local function DungeonRow(n)
+	local r = dungUI.rows[n]
+	if r then return r end
+	r = CreateFrame("Button", nil, section)
+	r.isDung = true
+	r.objLines = {}
+	r.title = r:CreateFontString(nil, "OVERLAY")
+	r.title:SetFontObject(FontObject("ObjectiveTrackerLineFont", GameFontHighlight))
+	r.title:SetPoint("TOPLEFT", 20, 0)
+	r.title:SetPoint("RIGHT", -4, 0)
+	r.title:SetJustifyH("LEFT")
+	r.title:SetWordWrap(false)
+	if ns.CreateGroupCountPill then
+		r.groupBadge = ns.CreateGroupCountPill(r, 17, 8, "GameFontHighlightSmall", "AUTO", true)
+		local rl = r:GetFrameLevel()
+		if type(rl) == "number" and not issecretvalue(rl) then
+			r.groupBadge:SetFrameLevel(rl + 2)
+		end
+		r.groupBadge:SetPoint("RIGHT", r.title, "LEFT", -4, 0)
+		r.groupBadge:SetScript("OnClick", function(_, button)
+			if button == "LeftButton" then OnRowClick(r) end
+		end)
+	end
+	r:RegisterForClicks("LeftButtonUp")
+	r:SetScript("OnClick", OnRowClick)
+	r:SetScript("OnEnter", function(self)
+		self.title:SetTextColor(1, 1, 1)
+	end)
+	r:SetScript("OnLeave", function(self)
+		self.title:SetTextColor(1, .82, 0)
+	end)
+	dungUI.rows[n] = r
+	return r
+end
+
+local function DungeonObjLine(r, idx)
+	local fs = r.objLines[idx]
+	if fs then return fs end
+	fs = r:CreateFontString(nil, "OVERLAY")
+	fs:SetFontObject(FontObject("ObjectiveTrackerLineFont", GameFontHighlightSmall))
+	fs:SetJustifyH("LEFT")
+	fs:SetWordWrap(true)
+	r.objLines[idx] = fs
+	return fs
 end
 
 -- Where the section goes, read from the tracker (never written to):
@@ -700,27 +839,36 @@ local function Build()
 	allBtn:SetNormalAtlas("ui-questtrackerbutton-collapse-all")
 	allBtn:SetPushedAtlas("ui-questtrackerbutton-collapse-all-pressed")
 	allBtn:SetHighlightAtlas("ui-questtrackerbutton-red-highlight", "ADD")
-	allBtn:SetScript("OnClick", function() readyCollapsed = not readyCollapsed; ns.UpdateReady() end)
+	allBtn:SetScript("OnClick", function() dungUI.allCollapsed = not dungUI.allCollapsed; ns.UpdateReady() end)
+	section.allBtn = allBtn
 	section.all = all
 
-	-- "Ready to Turn In (n)": ObjectiveTrackerModuleHeaderTemplate's (Blizzard_ObjectiveTrackerModule.xml): 260 by 26,
-	-- art centred, text 7 in, a 16 by 16 minimize button 1 past the right edge
-	local head = CreateFrame("Frame", nil, section)
-	head:SetSize(HEADER_W, TITLE_H)
-	local bg = head:CreateTexture(nil, "BACKGROUND")
-	bg:SetAtlas("UI-QuestTracker-Secondary-Objective-Header", true)
-	bg:SetPoint("CENTER")
-	local text = head:CreateFontString(nil, "ARTWORK")
-	text:SetFontObject(FontObject("ObjectiveTrackerHeaderFont", GameFontNormalMed2 or GameFontNormal))
-	text:SetPoint("LEFT", 7, 0)
-	section.text = text
-	local btn = CreateFrame("Button", nil, head)
-	btn:SetSize(16, 16)
-	btn:SetPoint("RIGHT", 1, 0)
-	btn:SetHighlightAtlas("ui-questtrackerbutton-yellow-highlight", "ADD")
-	btn:SetScript("OnClick", function() readyCollapsed = not readyCollapsed; ns.UpdateReady() end)
-	section.collapse = btn
-	section.head = head
+	local function BuildSubHeader(onToggle)
+		local h = CreateFrame("Frame", nil, section)
+		h:SetSize(HEADER_W, TITLE_H)
+		local bg = h:CreateTexture(nil, "BACKGROUND")
+		bg:SetAtlas("UI-QuestTracker-Secondary-Objective-Header", true)
+		bg:SetPoint("CENTER")
+		local text = h:CreateFontString(nil, "ARTWORK")
+		text:SetFontObject(FontObject("ObjectiveTrackerHeaderFont", GameFontNormalMed2 or GameFontNormal))
+		text:SetPoint("LEFT", 7, 0)
+		local btn = CreateFrame("Button", nil, h)
+		btn:SetSize(16, 16)
+		btn:SetPoint("RIGHT", 1, 0)
+		btn:SetHighlightAtlas("ui-questtrackerbutton-yellow-highlight", "ADD")
+		btn:SetScript("OnClick", onToggle)
+		return h, text, btn
+	end
+
+	-- "Dungeon Quests (n)" and "Ready to Turn In (n)" headers matching ObjectiveTrackerModuleHeaderTemplate
+	section.dungHead, section.dungText, section.dungCollapse = BuildSubHeader(function()
+		dungUI.collapsed = not dungUI.collapsed
+		ns.UpdateReady()
+	end)
+	section.head, section.text, section.collapse = BuildSubHeader(function()
+		readyCollapsed = not readyCollapsed
+		ns.UpdateReady()
+	end)
 
 	local watcher, elapsed, zoneTick = CreateFrame("Frame"), 0, 0
 	watcher:SetScript("OnUpdate", function(_, dt)
@@ -743,67 +891,237 @@ function ns.RefreshTrackerPins()
 	UpdatePins(false)
 end
 
-function ns.UpdateReady()
+local function ApplyCollapseAtlas(btn, collapsed)
+	local atlas = collapsed and "ui-questtrackerbutton-secondary-expand" or "ui-questtrackerbutton-secondary-collapse"
+	if C_Texture.GetAtlasInfo(atlas) then
+		btn:SetNormalAtlas(atlas)
+		btn:SetPushedAtlas(atlas .. "-pressed")
+	end
+end
+
+local function SetRowGroupBadge(r, q)
+	if not r.groupBadge then return end
+	local gCnt = ns.GroupQuestCount and ns.GroupQuestCount(q) or 0
+	if gCnt > 0 then
+		r.groupBadge.questID = q
+		ns.StyleGroupCountPill(r.groupBadge, gCnt)
+		r.groupBadge:Show()
+	else
+		r.groupBadge.questID = nil
+		r.groupBadge:Hide()
+	end
+end
+
+function ns.UpdateReady(allReady, allDung, dungMeta)
 	Build()
 	if not section then return end
-	local _, _, all = LogQuests()
-	local ready = {}   -- the ones Blizzard's tracker isn't showing (a ready quest you track again shows there instead)
-	for _, q in ipairs(all) do if not Watched(q) then ready[#ready + 1] = q end end
-	-- a steady order: the quest log reorders itself (opening a quest, tracking one), which moved rows under the mouse.
-	-- Grouped by where they're turned in, then by title.
-	if ns.DATA and ns.Calibrate then ns.Calibrate() end   -- zones known from the start, so the order doesn't shift later
-	local key = {}
-	for _, q in ipairs(ready) do
-		local e = TurnInPin(q)
-		local zone = e and ns.IsCalibrated and ns.IsCalibrated() and ns.ZoneName(e) or "~"   -- unknown turn-ins last
-		key[q] = zone .. "\1" .. (ns.QuestTitle(q) or "") .. "\1" .. q
+	if not allReady or not allDung or not dungMeta then
+		local _, _, r, d, m = LogQuests()
+		allReady, allDung, dungMeta = r, d, m
 	end
-	table.sort(ready, function(a, b) return key[a] < key[b] end)
-	if #ready == 0 then section.want = false; section:Hide(); Place(true) return end
-	local collapsed = readyCollapsed
+	-- Only show quests Blizzard's tracker isn't already showing (manually re-tracking a quest shows it there instead)
+	local dung, ready = {}, {}
+	for _, q in ipairs(allDung) do if not Watched(q) then dung[#dung + 1] = q end end
+	for _, q in ipairs(allReady) do if not Watched(q) then ready[#ready + 1] = q end end
+
+	if #dung == 0 and #ready == 0 then
+		section.want = false
+		section:Hide()
+		Place(true)
+		return
+	end
+
+	-- a steady order: the quest log reorders itself (opening a quest, tracking one), which moved rows under the mouse.
+	if ns.DATA and ns.Calibrate then ns.Calibrate() end   -- zones known from the start, so the order doesn't shift later
+	local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
+	local curDungKey = (curDung and curDung.dungeon and curDung.dungeon.name and ns.NormDungKey)
+		and ns.NormDungKey(curDung.dungeon.name) or nil
+	if #dung > 1 then
+		local dKey = {}
+		for _, q in ipairs(dung) do
+			local dName = (dungMeta[q] and dungMeta[q].name) or "Dungeon"
+			local isCur = (curDungKey and curDungKey ~= "" and ns.NormDungKey and ns.NormDungKey(dName) == curDungKey) and "0" or "1"
+			dKey[q] = isCur .. "\1" .. dName .. "\1" .. (ns.QuestTitle(q) or "") .. "\1" .. q
+		end
+		table.sort(dung, function(a, b) return dKey[a] < dKey[b] end)
+	end
+	if #ready > 1 then
+		local rKey = {}
+		for _, q in ipairs(ready) do
+			local e = TurnInPin(q)
+			local zone = e and ns.IsCalibrated and ns.IsCalibrated() and ns.ZoneName(e) or "~"   -- unknown turn-ins last
+			rKey[q] = zone .. "\1" .. (ns.QuestTitle(q) or "") .. "\1" .. q
+		end
+		table.sort(ready, function(a, b) return rKey[a] < rKey[b] end)
+	end
+
 	local top = section.alone and ALL_H or 0
 	section.all:SetShown(section.alone and true or false)
-	section.head:SetPoint("TOPLEFT", 0, -top)
-	section.text:SetText(("Ready to Turn In (%d)"):format(#ready))
-	local atlas = collapsed and "ui-questtrackerbutton-secondary-expand" or "ui-questtrackerbutton-secondary-collapse"
-	if C_Texture.GetAtlasInfo(atlas) then section.collapse:SetNormalAtlas(atlas); section.collapse:SetPushedAtlas(atlas .. "-pressed") end
-	local y = -top - TITLE_H - 6   -- a little room under the header before the first quest, as the tracker has
-	for n, q in ipairs(collapsed and {} or ready) do
-		local r = Row(n)
-		r.questID, r.turnIn = q, TurnInPin(q)
-		r.title:SetText(ns.QuestTitle(q) or ("Quest " .. q))
-		r.title:SetTextColor(1, .82, 0)
-		local where = r.turnIn and ns.DATA.title[r.turnIn]
-		local zone = r.turnIn and ns.IsCalibrated and ns.IsCalibrated() and ns.ZoneName(r.turnIn)
-		r.where:SetText(where and ("Turn in: " .. where .. (zone and (" (" .. zone .. ")") or "")) or "Turn in")
-		if r.groupBadge then
-			local gCnt = ns.GroupQuestCount and ns.GroupQuestCount(q) or 0
-			if gCnt > 0 then
-				r.groupBadge.questID = q
-				ns.StyleGroupCountPill(r.groupBadge, gCnt)
-				r.groupBadge:Show()
-			else
-				r.groupBadge.questID = nil
-				r.groupBadge:Hide()
+	if section.alone and section.allBtn then
+		local allAtlas = dungUI.allCollapsed and "ui-questtrackerbutton-expand-all" or "ui-questtrackerbutton-collapse-all"
+		if C_Texture.GetAtlasInfo(allAtlas) then
+			section.allBtn:SetNormalAtlas(allAtlas)
+			section.allBtn:SetPushedAtlas(allAtlas .. "-pressed")
+		end
+	end
+
+	local hideAll = section.alone and dungUI.allCollapsed
+	local y = -top
+	local usedSub, usedDung, usedReady = 0, 0, 0
+	local modGap = (ObjectiveTrackerFrame and ObjectiveTrackerFrame.moduleSpacing) or 10
+
+	-- 1. Dungeon Quests category
+	if not hideAll and #dung > 0 then
+		section.dungHead:ClearAllPoints()
+		section.dungHead:SetPoint("TOPLEFT", 0, y)
+		section.dungText:SetText(("Dungeon Quests (%d)"):format(#dung))
+		ApplyCollapseAtlas(section.dungCollapse, dungUI.collapsed)
+		section.dungHead:Show()
+		y = y - TITLE_H
+		if not dungUI.collapsed then
+			y = y - 6
+			local lastDName = nil
+			for _, q in ipairs(dung) do
+				local meta = dungMeta[q]
+				local dName = (meta and meta.name) or "Dungeon"
+				if dName ~= lastDName then
+					lastDName = dName
+					usedSub = usedSub + 1
+					local sh = DungSubHeader(usedSub)
+					sh:ClearAllPoints()
+					sh:SetPoint("TOPLEFT", 12, y)
+					sh:SetPoint("RIGHT", -4, 0)
+					local isCur = curDungKey and curDungKey ~= "" and ns.NormDungKey and ns.NormDungKey(dName) == curDungKey
+					sh:SetText(isCur and (dName .. " (Inside)") or dName)
+					if isCur then
+						sh:SetTextColor(0.82, 0.76, 1.0)
+					else
+						sh:SetTextColor(0.70, 0.64, 0.90)
+					end
+					sh:Show()
+					y = y - 16
+				end
+				usedDung = usedDung + 1
+				local r = DungeonRow(usedDung)
+				r.questID = q
+				r.turnIn = nil
+				r.navPin = DungeonNavPin(q, meta and meta.pin or nil)
+				r.title:SetText(ns.QuestTitle(q) or ("Quest " .. q))
+				r.title:SetTextColor(1, .82, 0)
+				SetRowGroupBadge(r, q)
+
+				local rowH = ROW_H + 2
+				local objCount = 0
+				local objs = C_QuestLog and C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(q)
+				if type(objs) == "table" and #objs > 0 then
+					for _, o in ipairs(objs) do
+						local txt = o and o.text
+						if type(txt) == "string" and not issecretvalue(txt) and txt ~= "" then
+							objCount = objCount + 1
+							local fs = DungeonObjLine(r, objCount)
+							fs:ClearAllPoints()
+							fs:SetWidth(HEADER_W - 32)
+							fs:SetPoint("TOPLEFT", 28, -rowH)
+							fs:SetText("- " .. txt)
+							if not issecretvalue(o.finished) and o.finished then
+								fs:SetTextColor(0.55, 0.82, 0.60)
+							else
+								fs:SetTextColor(0.8, 0.8, 0.8)
+							end
+							fs:Show()
+							local lh = fs:GetStringHeight()
+							rowH = rowH + math.max(14, (type(lh) == "number" and not issecretvalue(lh) and math.ceil(lh) or 14) + 2)
+						end
+					end
+				end
+				if objCount == 0 then
+					objCount = 1
+					local fs = DungeonObjLine(r, 1)
+					fs:ClearAllPoints()
+					fs:SetWidth(HEADER_W - 32)
+					fs:SetPoint("TOPLEFT", 28, -rowH)
+					fs:SetText("- " .. dName)
+					fs:SetTextColor(0.75, 0.75, 0.75)
+					fs:Show()
+					local lh = fs:GetStringHeight()
+					rowH = rowH + math.max(14, (type(lh) == "number" and not issecretvalue(lh) and math.ceil(lh) or 14) + 2)
+				end
+				for k = objCount + 1, #r.objLines do
+					r.objLines[k]:Hide()
+				end
+				r:SetHeight(rowH + 2)
+				r:ClearAllPoints()
+				r:SetPoint("TOPLEFT", 0, y)
+				r:SetPoint("RIGHT")
+				r:Show()
+				y = y - (rowH + 4)
 			end
 		end
-		r:ClearAllPoints()
-		r:SetPoint("TOPLEFT", 0, y)
-		r:SetPoint("RIGHT")
-		r:Show()
-		y = y - ROW_H * 2 - 2
+	else
+		section.dungHead:Hide()
 	end
-	for n = (collapsed and 0 or #ready) + 1, #rows do
+
+	-- 2. Ready to Turn In category
+	if not hideAll and #ready > 0 then
+		if #dung > 0 then
+			y = y - modGap
+		end
+		section.head:ClearAllPoints()
+		section.head:SetPoint("TOPLEFT", 0, y)
+		section.text:SetText(("Ready to Turn In (%d)"):format(#ready))
+		ApplyCollapseAtlas(section.collapse, readyCollapsed)
+		section.head:Show()
+		y = y - TITLE_H
+		if not readyCollapsed then
+			y = y - 6   -- a little room under the header before the first quest, as the tracker has
+			for _, q in ipairs(ready) do
+				usedReady = usedReady + 1
+				local r = Row(usedReady)
+				r.questID, r.turnIn, r.navPin = q, TurnInPin(q), nil
+				r.title:SetText(ns.QuestTitle(q) or ("Quest " .. q))
+				r.title:SetTextColor(1, .82, 0)
+				local where = r.turnIn and ns.DATA.title[r.turnIn]
+				local zone = r.turnIn and ns.IsCalibrated and ns.IsCalibrated() and ns.ZoneName(r.turnIn)
+				r.where:SetText(where and ("Turn in: " .. where .. (zone and (" (" .. zone .. ")") or "")) or "Turn in")
+				SetRowGroupBadge(r, q)
+				r:ClearAllPoints()
+				r:SetPoint("TOPLEFT", 0, y)
+				r:SetPoint("RIGHT")
+				r:Show()
+				y = y - ROW_H * 2 - 2
+			end
+		end
+	else
+		section.head:Hide()
+	end
+
+	for n = usedSub + 1, #dungUI.subHeaders do dungUI.subHeaders[n]:Hide() end
+	for n = usedDung + 1, #dungUI.rows do
+		local r = dungUI.rows[n]
+		r:Hide()
+		r.questID, r.navPin = nil, nil
+		if r.groupBadge then
+			r.groupBadge.questID = nil
+			r.groupBadge:Hide()
+		end
+		for _, fs in ipairs(r.objLines) do fs:Hide() end
+	end
+	for n = usedReady + 1, #rows do
 		rows[n]:Hide()
+		rows[n].questID, rows[n].turnIn = nil, nil
 		if rows[n].groupBadge then
 			rows[n].groupBadge.questID = nil
 			rows[n].groupBadge:Hide()
 		end
 	end
-	section:SetHeight(-y)
+
+	section:SetHeight(math.max(ALL_H, -y))
 	section.want = true   -- Place shows it, unless the tracker is collapsed
 	Place(true)
-	for n = 1, (collapsed and 0 or #ready) do
+	for n = 1, usedDung do
+		SyncBadgeTooltip(dungUI.rows[n].groupBadge, true)
+	end
+	for n = 1, usedReady do
 		SyncBadgeTooltip(rows[n].groupBadge, true)
 	end
 end
@@ -827,11 +1145,15 @@ local function Queue(zone, delay)
 	C_Timer.After(delay or 1, function()
 		local z = queuedZone
 		queued, queuedZone = nil, nil
-		if z then TrackZoneQuests() else
-			local _, _, ready = LogQuests()   -- just the ready ones out of Blizzard's tracker
+		if z then
+			local ready, dung, dungMeta = TrackZoneQuests()
+			ns.UpdateReady(ready, dung, dungMeta)
+		else
+			local _, _, ready, dung, dungMeta = LogQuests()   -- just the ready and dungeon ones out of Blizzard's tracker
 			MoveReadyOut(ready)
+			MoveDungeonOut(dung)
+			ns.UpdateReady(ready, dung, dungMeta)
 		end
-		ns.UpdateReady()
 	end)
 end
 local lastZoneKey
@@ -941,9 +1263,15 @@ events.QUEST_ACCEPTED = function(_, questID)
 		-- ObjectiveTrackerFrame's QUEST_ACCEPTED handler runs before ours and calls C_QuestLog.AddQuestWatch
 		-- synchronously, so QUEST_WATCH_LIST_CHANGED(questID, true) may already have set pinned[questID].
 		if not ourAdd[questID] then ns.db.pinned[questID] = nil end
+		movedOut[questID] = nil
+		movedOutDung[questID] = nil
 		accepted[questID] = true
 		C_Timer.After(2, function() accepted[questID] = nil end)
-		if IsReady(questID) and MoveReadyOut({ questID }) then ns.UpdateReady() end
+		if IsReady(questID) then
+			if MoveReadyOut({ questID }) then ns.UpdateReady() end
+		elseif IsDungeon(questID) then
+			if MoveDungeonOut({ questID }) then ns.UpdateReady() end
+		end
 	end
 	Queue(true, .3)
 end
@@ -952,41 +1280,56 @@ events.QUEST_REMOVED = function(_, q)
 	if q then
 		ns.db.pinned[q] = nil
 		movedOut[q] = nil
+		movedOutDung[q] = nil
+		lastHeaderOf[q] = nil
 		accepted[q] = nil
 		ourAdd[q] = nil
 	end
 	Queue(false, .3)
 end
--- A quest tracked or untracked. Untracked (by you, or moved to the ready section): no longer pinned. Tracked by you
+-- A quest tracked or untracked. Untracked (by you, or moved to our sections): no longer pinned. Tracked by you
 -- (the quest log, its shift-click, the map): pinned, so the zone tracking keeps it. Not when the zone tracking tracked
 -- it, when the game did on accepting it (autoQuestWatch), or when it's ready to turn in (those aren't pinnable).
 events.QUEST_WATCH_LIST_CHANGED = function(_, q, added)
 	if not q then return end
 	if added == false and keepFocus[q] then   -- (Unwatch: focused again, after Blizzard's handler for this has let it go)
 		C_Timer.After(0, function()
-			keepFocus[q] = nil   -- (only now: Layer.lua keeps the click's focus through the moment it's 0)
+			keepFocus[q] = nil   -- (only now: Focus.lua keeps the click's focus through the moment it's 0)
 			if ns.SuperTrackedQuest() == 0 and ns.QuestLogIndex(q) then
 				ns.SetSuperTrackedQuest(q)
 			end
 		end)
 	end
-	if added == false then ns.db.pinned[q] = nil return end
+	if added == false then
+		ns.db.pinned[q] = nil
+		Queue(false, .1)
+		return
+	end
 	if added ~= true then return end
 	if ourAdd[q] then ourAdd[q] = nil return end
 	if accepted[q] then accepted[q] = nil return end
-	if ns.db.trackMyZone and not IsReady(q) then ns.db.pinned[q] = true end
+	local isDung = IsDungeon(q)
+	if ns.db.trackMyZone and not IsReady(q) and not isDung then ns.db.pinned[q] = true end
+	if isDung or IsReady(q) then Queue(false, .1) end
 end
--- A quest whose objective advances (QUEST_WATCH_UPDATE / QUEST_LOG_CRITERIA_UPDATE): if an untracked quest
--- makes progress (e.g. a cross-zone drop), pin and track it; never silently pin quests already tracked in your zone.
+-- A quest whose objective advances (QUEST_WATCH_UPDATE / QUEST_LOG_CRITERIA_UPDATE): if an untracked outdoor quest
+-- makes progress (e.g. a cross-zone drop), pin and track it; dungeon quests stay in the Dungeon Quests section and
+-- refresh live; never silently pin quests already tracked in your zone.
 local function OnQuestAdvance(_, q)
 	if type(q) ~= "number" or issecretvalue(q) or q == 0 or not ns.QuestLogIndex(q) then return end
 	ourAdd[q], accepted[q] = nil, nil
 	if IsReady(q) then
 		ns.db.pinned[q] = nil
-		if MoveReadyOut({ q }) then ns.UpdateReady() end
+		movedOutDung[q] = nil
+		local moved = MoveReadyOut({ q })
+		if moved or not Watched(q) then ns.UpdateReady() end
 		return
 	end
 	movedOut[q] = nil
+	if IsDungeon(q) then
+		if not Watched(q) then ns.UpdateReady() end
+		return
+	end
 	if not Watched(q) then
 		if ns.AddQuestWatch(q) and ns.db.trackMyZone then
 			ns.db.pinned[q] = true
@@ -995,10 +1338,16 @@ local function OnQuestAdvance(_, q)
 end
 events.QUEST_WATCH_UPDATE = OnQuestAdvance
 events.QUEST_LOG_CRITERIA_UPDATE = OnQuestAdvance
-events.QUEST_LOG_UPDATE = function()   -- an objective finished: the quest may be ready now
-	local _, _, ready = LogQuests()
-	if MoveReadyOut(ready) then ns.UpdateReady() end
-	Queue(false, .3)
+events.QUEST_LOG_UPDATE = function()   -- an objective finished: the quest may be ready now, or a dungeon objective advanced
+	local _, _, ready, dung, dungMeta = LogQuests()
+	local moved = MoveReadyOut(ready)
+	if MoveDungeonOut(dung) then moved = true end
+	if moved then
+		ns.UpdateReady(ready, dung, dungMeta)
+		Queue(false, .3)
+	else
+		Queue(false, #dung > 0 and .1 or .3)
+	end
 end
 -- ScenarioObjectiveTracker runs first in ObjectiveTrackerFrame:Update() and calls ShouldShowMawBuffs(), which calls
 -- C_UnitAuras.GetAuraDataByIndex("player", 1, "MAW"). When AddQuestWatch / RemoveQuestWatch / SetSuperTrackedQuestID
@@ -1083,7 +1432,9 @@ end
 
 -- /dmap zone: what the tracking sees, to check it in game
 function ns.ReportZone()
-	local all, here, ready, names, maps, reasons = LogQuests()
+	local all, here, ready, dung, _, names, maps, reasons = LogQuests()
+	local isDung = {}
+	for _, q in ipairs(dung) do isDung[q] = true end
 	local list, mapList = {}, {}
 	for n in pairs(names) do list[#list + 1] = n end
 	for id in pairs(maps) do mapList[#mapList + 1] = tostring(id) end
@@ -1094,15 +1445,16 @@ function ns.ReportZone()
 	ns.Print(("this zone: %s (maps: %s)"):format(#list > 0 and table.concat(list, ", ") or "(none)",
 		#mapList > 0 and table.concat(mapList, ", ") or "none"))
 	local mine = {}
-	for _, q in ipairs(all) do if here[q] then mine[#mine + 1] = ns.QuestTitle(q) or tostring(q) end end
-	ns.Print(("your log: %d quests, %d for this zone%s; %d ready to turn in"):format(#all, #mine,
-		#mine > 0 and (": " .. table.concat(mine, ", ")) or "", #ready))
+	for _, q in ipairs(all) do if here[q] and not isDung[q] then mine[#mine + 1] = ns.QuestTitle(q) or tostring(q) end end
+	ns.Print(("your log: %d quests, %d for this zone%s; %d dungeon; %d ready to turn in"):format(#all, #mine,
+		#mine > 0 and (": " .. table.concat(mine, ", ")) or "", #dung, #ready))
 	for _, q in ipairs(all) do
 		if Watched(q) then
 			local qMap = ns.QuestUiMapID and ns.QuestUiMapID(q, true) or 0
-			ns.Print(("  watched: %s (#%d) - here=%s (%s), pinned=%s, ready=%s, map=%d"):format(
+			ns.Print(("  watched: %s (#%d) - here=%s (%s), dung=%s, pinned=%s, ready=%s, map=%d"):format(
 				ns.QuestTitle(q) or "?", q, here[q] and "yes" or "no", reasons[q] or "?",
-				(ns.db.pinned and ns.db.pinned[q]) and "yes" or "no", IsReady(q) and "yes" or "no", qMap))
+				isDung[q] and "yes" or "no", (ns.db.pinned and ns.db.pinned[q]) and "yes" or "no",
+				IsReady(q) and "yes" or "no", qMap))
 		end
 	end
 end

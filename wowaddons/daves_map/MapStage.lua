@@ -245,7 +245,7 @@ local function NavigateToMap(targetID)
 	state.inSelect = true
 	state.lastMapID = nil
 	if ns.CloseDungeonView then ns.CloseDungeonView() end
-	local unlocked = ns.OnUserMapNavigate and ns.OnUserMapNavigate(true) or false
+	local unlocked = ns.OnUserMapNavigate and ns.OnUserMapNavigate(true, true) or false
 	if prevMap == id then
 		local handled = false
 		if ns.IsStitched and ns.IsStitched() and ns.StitchWorld then

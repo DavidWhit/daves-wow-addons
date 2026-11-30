@@ -27,8 +27,9 @@ local mod = ns:NewModule("worldmap", {
 		hoverHighlight = false, -- Blizzard's glow on the zone under the cursor (on the stitched map)
 		icons = true,            -- dungeon and raid entrances (Dungeons.lua)
 		dungeonIconsOn = true,   -- (daves_map: marks fresh saves as already migrated to icons = true)
-		boats = false,           -- boat docks and routes
-		zeppelins = false,       -- zeppelin towers (Horde's) and routes
+		boats = true,            -- (daves_map: boat & airship docks enabled by default; synced with Base -> Ports & Zeppelins)
+		zeppelins = true,        -- (daves_map: zeppelin towers enabled by default; synced with Base -> Ports & Zeppelins)
+		transportIconsOn = true, -- (daves_map: marks fresh saves as already migrated to boats/zeppelins = true)
 		flight = false,
 		hideWorldPinsInInstances = false,
 		playerArrow = true,     -- your own arrow on the world map (off: find your way old-school; the party still shows)
@@ -67,6 +68,8 @@ function mod.Migrate(db)
 	db.dungeonDockTab = nil
 	-- (daves_map: dungeon maps & entrance portals enabled once on existing saves from before 0.5.8)
 	if not db.dungeonIconsOn then db.icons, db.dungeonIconsOn = true, true end
+	-- (daves_map: boat/zeppelin port icons enabled once on existing saves from before 0.9.30)
+	if not db.transportIconsOn then db.boats, db.zeppelins, db.transportIconsOn = true, true, true end
 	-- (daves_map: default the floating Bosses overlay off once on existing saves now that boss/rare markers render directly on the map)
 	if not db.bossListDefaultOff then db.dungeonBossList, db.bossListDefaultOff = false, true end
 end
@@ -2179,7 +2182,7 @@ do
 		if not u then return false end
 		local _, _, zoom = mod.ViewNow()
 		mod.Glide(u, v, keepZoom and zoom or math.max(zoom or 1, mod.FitZoom(best)))
-		if mod.onUserMapNav then mod.onUserMapNav(best) end
+		if mod.onUserMapNav then mod.onUserMapNav(best, true) end
 		return true
 	end
 

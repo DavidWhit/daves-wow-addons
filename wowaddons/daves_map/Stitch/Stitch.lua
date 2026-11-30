@@ -926,6 +926,7 @@ do
 	end
 
 	function S.ClearPinSet(set)
+		set.owner = nil
 		for _, pin in ipairs(set.pins) do RecyclePin(set, pin) end
 		for _, line in ipairs(set.lines) do
 			line:Hide()
@@ -996,9 +997,12 @@ local function ShowSets()
 			end
 		end
 		if set.shownNow ~= shown then
-			if not shown and set.shownNow and GameTooltip and GameTooltip:IsShown() then
-				for _, p in ipairs(set.pins) do
-					if GameTooltip:GetOwner() == p then GameTooltip:Hide(); break end
+			if not shown and set.shownNow then
+				if (key == "boats" or key == "zeppelins") and S.dockHover then S.ClearPinSet(S.dockHover) end
+				if GameTooltip and GameTooltip:IsShown() then
+					for _, p in ipairs(set.pins) do
+						if GameTooltip:GetOwner() == p then GameTooltip:Hide(); break end
+					end
 				end
 			end
 			set.shownNow = shown
@@ -1177,10 +1181,10 @@ end
 
 -- Blizzard's own icons (atlases and textures in the client); dungeons' are Dungeons.lua's
 local LOOK = {
-	boat     = { atlas = "Ships_CargoShip-Map", texture = "Interface\\Minimap\\ObjectIcons", size = 30 },
+	boat     = { atlas = "Ships_CargoShip-Map", texture = "Interface\\Icons\\INV_Misc_Map_01", size = 26 },
 	-- Blizzard's Horde airship (the battleground maps' flying-vehicle icon); the old seat
 	-- indicator outline where a client lacks it
-	zeppelin = { atlas = "vehicle-air-horde", texture = "Interface\\Vehicles\\SeatIndicator\\Vehicle-HordeZeppelin", size = 30 },
+	zeppelin = { atlas = "vehicle-air-horde", texture = "Interface\\Vehicles\\SeatIndicator\\Vehicle-HordeZeppelin", size = 26 },
 }
 LOOK.airship = LOOK.boat         -- (the flying boats to Zephras Isle: a boat's icon, under the Boats switch)
 
@@ -1209,35 +1213,62 @@ end
 local L = ns.L
 
 local function DockEnter(pin)
+	if S.dockHover then S.ClearPinSet(S.dockHover) end
 	GameTooltip:SetOwner(pin, "ANCHOR_RIGHT")
 	GameTooltip:AddLine(pin.kind == "zeppelin" and L["Zeppelin"] or pin.kind == "airship" and L["Airship"] or L["Boat"], 1, 0.82, 0)
+	local route = pin.route
+	if type(route) == "string" and route:find(" - ", 1, true) then
+		GameTooltip:AddLine(route, 0.30, 0.90, 1)
+	end
 	local info = pin.away and C_Map.GetMapInfo(pin.away)
 	if info then
 		GameTooltip:AddLine(L["To"] .. " " .. (info.name or "?"), 1, 1, 1)
-		GameTooltip:AddLine(L["Click to open its map"], 0.6, 0.6, 0.6)
+		GameTooltip:AddLine(L["Click to open its map"], 0.5, 0.8, 1)
 	elseif pin.to then
 		-- where it goes: the zone at the other end, in the player's language
 		local chain = S.ChainAt(pin.to[1], pin.to[2])
-		local info = C_Map.GetMapInfo(chain[#chain])
-		if info and info.name then GameTooltip:AddLine(L["To"] .. " " .. info.name, 1, 1, 1) end
-		GameTooltip:AddLine(L["Click to go to the other end"], 0.6, 0.6, 0.6)
+		local destInfo = C_Map.GetMapInfo(chain[#chain])
+		if destInfo and destInfo.name then
+			local multiStop = type(route) == "string" and select(2, route:gsub(" %- ", "")) >= 2
+			GameTooltip:AddLine((multiStop and "Next stop: " or (L["To"] .. " ")) .. destInfo.name, 1, 1, 1)
+		end
+		GameTooltip:AddLine(L["Click to go to the other end"], 0.5, 0.8, 1)
+		if S.dockHover then
+			S.dockHover.owner = pin
+			S.AddLine(S.dockHover, pin.u, pin.v, pin.to[1], pin.to[2], 2.5, 0.30, 0.92, 1, 0.85)
+		end
 	end
 	GameTooltip:Show()
 end
 
+function S.DockLeave(pin)
+	if S.dockHover and S.dockHover.owner == pin then S.ClearPinSet(S.dockHover) end
+	if GameTooltip and GameTooltip:GetOwner() == pin then GameTooltip:Hide() end
+end
+
 local function DockClick(pin)
 	local mod = ns:GetModule("worldmap")
-	if pin.away and mod and mod.OpenAwayMap and mod.OpenAwayMap(pin.away) then return end
-	if pin.to and S.GlideToWorld then S.GlideToWorld(pin.to[1], pin.to[2], 6) end
+	if pin.away and mod and mod.OpenAwayMap and mod.OpenAwayMap(pin.away) then
+		if mod.onUserMapNav then mod.onUserMapNav(pin.away) end
+		return
+	end
+	if pin.to and S.GlideToWorld then
+		S.GlideToWorld(pin.to[1], pin.to[2], 6)
+		if mod and mod.onUserMapNav then
+			local chain = S.ChainAt(pin.to[1], pin.to[2])
+			mod.onUserMapNav(chain[#chain])
+		end
+	end
 end
 
 local function BuildPins()
 	local P = ns.MapPlaces or {}
 	local dungeons = S.PinSet("dungeons", 1.6)
 	dungeons.fadeTo = 2.4
-	local travel = { boat = S.PinSet("boats", 2.4), zeppelin = S.PinSet("zeppelins", 2.4) }   -- (each its own switch)
-	travel.boat.fadeTo, travel.zeppelin.fadeTo = 3.5, 3.5
+	-- (daves_map: keep boat/zeppelin port icons visible from whole-world & continent zoom down, plus cyan hover route line)
+	local travel = { boat = S.PinSet("boats", 1), zeppelin = S.PinSet("zeppelins", 1) }   -- (each its own switch)
 	travel.airship = travel.boat
+	S.dockHover = S.PinSet("dock_hover", 1)
 	if S.BuildDungeonPins then
 		for _, pin in ipairs(S.BuildDungeonPins(dungeons)) do pins[#pins + 1] = pin end   -- (Dungeons.lua)
 	end
@@ -1249,13 +1280,15 @@ local function BuildPins()
 		if u and travel[d[1]] and LOOK[d[1]] and (not d.faction or d.faction == faction) then
 			local pin = S.AddPin(travel[d[1]], u, v, LOOK[d[1]])
 			pin.kind = d[1]
+			pin.route = d[2]
 			if d[6] then
 				local tu, tv = S.FromYards(d[6], d[7], d[8])
 				if tu then pin.to = { tu, tv } end
 				pin.away = AWAY_MAP[d[6]]
 			end
 			pin:SetScript("OnEnter", DockEnter)
-			pin:SetScript("OnLeave", GameTooltip_Hide)
+			pin:SetScript("OnLeave", S.DockLeave)
+			pin:SetScript("OnHide", S.DockLeave)
 			pin.OnClick = DockClick
 			pins[#pins + 1] = pin
 		end

@@ -50,7 +50,7 @@ end
 
 local view = {
 	overlay = nil, hot = nil, notice = nil,
-	icons = {}, rings = {}, linked = {},
+	icons = {}, rings = {}, linked = {}, portBtns = {}, nPortBtns = 0,
 	nIcons = 0, nRings = 0, nLinked = 0, nDone = 0,
 	actPin = {}, actX = {}, actY = {},
 	trkPin = {}, trkX = {}, trkY = {},
@@ -77,8 +77,27 @@ local function UpdateLodFades(seamless, sz, zoom)
 	view.lodZoom, view.tierMask = ns.ComputeLodFades(seamless, view.curMap, sz, zoom, view.tierAlpha)
 end
 
+local function IsDungeonOnly()
+	return view.searchSet == nil and ns.RefLayerMode and ns.RefLayerMode() == "dungeon"
+end
+
+local function IsFocusOnly()
+	return ns.Focused() and (not ns.RefLayerMode or ns.RefLayerMode() == nil)
+end
+
+local function IsBaseLayerPin(cat)
+	return ns.IsCategoryToggleableInLayers(cat) and ns.IsLayerCatOn(cat.id)
+end
+
+local function IsPriorityPin(i)
+	if i == ns.FocusedPin() then return true end
+	if IsDungeonOnly() then return ns.RefLayerContains(i) end
+	if IsFocusOnly() then return ns.FocusContains(i) end
+	return ns.TrackedContains(i)
+end
+
 local function IsAlwaysSharpPin(i)
-	return view.searchSet ~= nil or ns.TrackedContains(i) or i == ns.FocusedPin()
+	return view.searchSet ~= nil or IsPriorityPin(i)
 end
 
 local function PinLodAlpha(i, isDone)
@@ -106,21 +125,19 @@ local function WindowStale(flying)
 		or (zoom > win[5] * 2 and not flying) or zoom < win[5] / 2
 end
 
-local function IsFocusOnly()
-	return ns.Focused() and (not ns.RefLayerMode or ns.RefLayerMode() == nil)
-end
-
 local function CanLoadPin(i, skipInstance)
 	local D = ns.DATA
 	local ci = D.cat[i]
 	local cat = D.cats[ci]
-	if skipInstance and cat.icon == "instance" and not ns.TrackedContains(i) and i ~= ns.FocusedPin() then return false end
+	if skipInstance and cat.icon == "instance" and i ~= ns.FocusedPin()
+		and (IsDungeonOnly() or not ns.TrackedContains(i)) then
+		return false
+	end
 	if view.searchSet then return view.searchSet[i] == true end
-	if IsFocusOnly() then return ns.FocusContains(i) or i == ns.FocusedPin() end
-	if ns.TrackedContains(i) or i == ns.FocusedPin() then return true end
+	if IsPriorityPin(i) then return true end
 	if view.tierAlpha[ns.CatBaseTier(ci)] <= 0 then return false end
-	if ns.RefLayerContains(i) then return true end
-	return ns.IsCategoryToggleableInLayers(cat) and ns.IsLayerCatOn(cat.id)
+	if not IsFocusOnly() and not IsDungeonOnly() and ns.RefLayerContains(i) then return true end
+	return IsBaseLayerPin(cat)
 end
 
 local function Passes(i)
@@ -128,16 +145,14 @@ local function Passes(i)
 	if view.searchSet then
 		if not view.searchSet[i] or not ns.PassesPlayerFilter(i) then return false end
 		return not (db.hideCompleted and ns.PinDone(i))
-	elseif IsFocusOnly() then
-		return ns.FocusContains(i) or i == ns.FocusedPin()
 	end
-	if ns.TrackedContains(i) or i == ns.FocusedPin() then
+	if IsPriorityPin(i) then
 		return true
 	end
 	if not ns.PassesPlayerFilter(i) then return false end
 	local cat = D.cats[D.cat[i]]
-	local inRef = ns.RefLayerContains(i)
-	local inLayer = ns.IsCategoryToggleableInLayers(cat) and ns.IsLayerCatOn(cat.id)
+	local inRef = (not IsFocusOnly() and not IsDungeonOnly()) and ns.RefLayerContains(i)
+	local inLayer = IsBaseLayerPin(cat)
 	if not (inRef or inLayer) then return false end
 	local done = ns.PinDone(i)
 	if db.hideCompleted and done then return false end
@@ -207,6 +222,23 @@ function ns.PaintDoneIcon(t, alpha)
 	t:SetAlpha(alpha or 1)
 end
 
+function ns.PaintPortsIcon(t, alpha, kind)
+	t:SetDesaturated(false)
+	t:SetTexCoord(0, 1, 0, 1)
+	t:SetVertexColor(1, 1, 1)
+	local atlas = kind == "zeppelin" and "vehicle-air-horde" or "Ships_CargoShip-Map"
+	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) then
+		t:SetAtlas(atlas)
+	elseif kind == "zeppelin" then
+		t:SetTexture("Interface\\Vehicles\\SeatIndicator\\Vehicle-HordeZeppelin")
+	elseif C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("TaxiNode_Neutral") then
+		t:SetAtlas("TaxiNode_Neutral")
+	else
+		t:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
+	end
+	t:SetAlpha(alpha or 1)
+end
+
 local function PaintCategory(t, ci, alpha)
 	local s = Style(ci)
 	t:SetDesaturated(false)
@@ -228,9 +260,19 @@ end
 local function PaintIcon(t, i, alpha)
 	local D = ns.DATA
 	local ic = D.cats[D.cat[i]].icon
+	if IsDungeonOnly() and ns.RefLayerPinState then
+		local refSt = ns.RefLayerPinState(i)
+		if refSt == "ready" or refSt == "log" then
+			local overCi = CatIndexForIcon(refSt == "ready" and "turnin" or "quest_objective")
+			if overCi then
+				PaintCategory(t, overCi, alpha)
+				return
+			end
+		end
+	end
 	if ic == "quest" or ic == "repeatable" or ic == "turnin" then
 		local tq = ns.TrackedQuestForPin and ns.TrackedQuestForPin(i)
-		if tq then
+		if tq and not IsDungeonOnly() then
 			local wantIcon = (ns.QuestReady(tq) or ns.QuestComplete(tq) == true) and "turnin" or "quest_objective"
 			local overCi = CatIndexForIcon(wantIcon)
 			if overCi then
@@ -281,9 +323,9 @@ end
 ---------------------------------------------------------------------------
 local function PinSize(i)
 	local zoomK = 0.75 + 0.5 * (view.curZoom or 0)
-	local isTracked = ns.TrackedContains(i) or i == ns.FocusedPin()
-	if isTracked and zoomK < 0.95 then zoomK = 0.95 end
-	local done = (not isTracked) and ns.PinDone(i)
+	local isPriority = IsPriorityPin(i)
+	if isPriority and zoomK < 0.95 then zoomK = 0.95 end
+	local done = (not isPriority or (IsDungeonOnly() and i ~= ns.FocusedPin())) and ns.PinDone(i)
 	local mult = done and 0.9 or 1
 	return BASE * ns.db.pinScale * zoomK * Style(ns.DATA.cat[i]).size * mult / (view.curScale or 1)
 end
@@ -376,6 +418,132 @@ end
 ---------------------------------------------------------------------------
 local SetHover
 
+local function SyncOpenMapPinSets()
+	local D = ns.DATA
+	local stitch, S = ns.StitchWorld()
+	local openMapDungeons = false
+	if stitch and S and S.GetPinSet then
+		local dset = S.GetPinSet("dungeons")
+		if dset then
+			local instLayerOn = false
+			if D then
+				for _, cat in ipairs(D.cats) do
+					if cat.icon == "instance" and ns.IsLayerCatOn(cat.id) then instLayerOn = true; break end
+				end
+			end
+			openMapDungeons = (ns.db and ns.db.enabled and D ~= nil and stitch.enabled
+				and view.searchSet == nil
+				and stitch.DungeonMapsOn and stitch.DungeonMapsOn()
+				and stitch.db.icons ~= false
+				and instLayerOn) == true
+			S.SetPinSetOn(dset, openMapDungeons)
+		end
+		local openMapPorts = (ns.db and ns.db.enabled and stitch.enabled
+			and view.searchSet == nil
+			and ns.IsLayerCatOn(ns.PORTS_LAYER_ID)) == true
+		local bset = S.GetPinSet("boats")
+		if bset then S.SetPinSetOn(bset, openMapPorts) end
+		local zset = S.GetPinSet("zeppelins")
+		if zset then S.SetPinSetOn(zset, openMapPorts) end
+		if not openMapPorts and S.dockHover then S.ClearPinSet(S.dockHover) end
+	end
+	return openMapDungeons
+end
+
+local function PortPinSize()
+	local scale = (view.curScale and view.curScale > 0) and view.curScale or 1
+	return 24 * (ns.db and ns.db.pinScale or 1) / scale
+end
+
+local function OnPortBtnEnter(self)
+	local p = self.port
+	if not p then return end
+	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+	local title = p.kind == "zeppelin" and "Zeppelin" or (p.kind == "airship" and "Airship" or "Boat")
+	GameTooltip:AddLine(title, 1, 0.82, 0)
+	if type(p.route) == "string" and p.route:find(" - ", 1, true) then
+		GameTooltip:AddLine(p.route, 0.30, 0.90, 1)
+	end
+	if p.destName then
+		local multiStop = type(p.route) == "string" and select(2, p.route:gsub(" %- ", "")) >= 2
+		GameTooltip:AddLine((multiStop and "Next stop: " or "To ") .. p.destName, 1, 1, 1)
+	end
+	if p.destMap then
+		GameTooltip:AddLine("Click to view destination", 0.5, 0.8, 1)
+	end
+	GameTooltip:Show()
+end
+
+local function OnPortBtnLeave(self)
+	if GameTooltip and GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+end
+
+local function OnPortBtnClick(self)
+	local p = self.port
+	if not (p and p.destMap and WorldMapFrame) or InCombatLockdown() then return end
+	ns.Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+	if ns.OnUserMapNavigate then ns.OnUserMapNavigate(true, true) end
+	WorldMapFrame:SetMapID(p.destMap)
+end
+
+local function PortButton(n)
+	local b = view.portBtns[n]
+	if not b then
+		b = CreateFrame("Button", nil, view.overlay)
+		b:SetFrameLevel(view.overlay:GetFrameLevel() + 1)
+		b:RegisterForClicks("LeftButtonUp")
+		b.icon = b:CreateTexture(nil, "ARTWORK")
+		b.icon:SetAllPoints()
+		b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+		b.hl:SetAllPoints()
+		b.hl:SetBlendMode("ADD")
+		b.hl:SetAlpha(0.30)
+		b:SetScript("OnEnter", OnPortBtnEnter)
+		b:SetScript("OnLeave", OnPortBtnLeave)
+		b:SetScript("OnHide", OnPortBtnLeave)
+		b:SetScript("OnClick", OnPortBtnClick)
+		if b.SetPassThroughButtons then
+			if InCombatLockdown() then
+				b.pendingPassThrough = true
+				ns.events:RegisterEvent("PLAYER_REGEN_ENABLED")
+			else
+				b:SetPassThroughButtons("RightButton")
+			end
+		end
+		view.portBtns[n] = b
+	end
+	return b
+end
+
+local function UpdateNonStitchedPorts()
+	local show = (not Seamless()) and ns.db and ns.db.enabled and view.curMap ~= nil
+		and view.searchSet == nil
+		and ns.IsLayerCatOn(ns.PORTS_LAYER_ID)
+	local count = 0
+	if show and ns.TransportsOnMap then
+		local list = ns.TransportsOnMap(view.curMap)
+		if list then
+			local sz = PortPinSize()
+			for _, p in ipairs(list) do
+				if p.x and p.y then
+					count = count + 1
+					local b = PortButton(count)
+					b.port = p
+					ns.PaintPortsIcon(b.icon, 1, p.kind)
+					ns.PaintPortsIcon(b.hl, 0.30, p.kind)
+					Place(b, p.x, p.y, sz)
+					b:Show()
+				end
+			end
+		end
+	end
+	view.nPortBtns = count
+	for n = count + 1, #view.portBtns do
+		view.portBtns[n].port = nil
+		view.portBtns[n]:Hide()
+	end
+end
+
 local function Rebuild(duringFlight)
 	local D = ns.DATA
 	local stitch, S = ns.StitchWorld()
@@ -393,9 +561,10 @@ local function Rebuild(duringFlight)
 	if view.overlay and view.overlay:GetFrameLevel() ~= level then
 		view.overlay:SetFrameLevel(level)
 		view.hot:SetFrameLevel(level + 1)
+		for _, b in ipairs(view.portBtns) do b:SetFrameLevel(level + 1) end
 	end
 
-	local zMap = (ns.ViewZoneMap and ns.ViewZoneMap()) or view.curMap
+	local zMap = (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or view.curMap
 	view.curViewZone = zMap
 
 	local function Add(i, x, y, isDone)
@@ -421,11 +590,11 @@ local function Rebuild(duringFlight)
 	local trkPin, trkX, trkY = view.trkPin, view.trkX, view.trkY
 	local nAct, nTrk = 0, 0
 	local function QueuePin(i, x, y)
-		if ns.TrackedContains(i) or i == ns.FocusedPin() then
+		if ns.PinDone(i) and i ~= ns.FocusedPin() and (IsDungeonOnly() or not IsPriorityPin(i)) then
+			Add(i, x, y, true)
+		elseif IsPriorityPin(i) then
 			nTrk = nTrk + 1
 			trkPin[nTrk], trkX[nTrk], trkY[nTrk] = i, x, y
-		elseif ns.PinDone(i) then
-			Add(i, x, y, true)
 		else
 			nAct = nAct + 1
 			actPin[nAct], actX[nAct], actY[nAct] = i, x, y
@@ -443,24 +612,8 @@ local function Rebuild(duringFlight)
 		ns.RefreshRefLayerSet(nil)
 	end
 
-	local openMapDungeons = false
-	if stitch and S and S.GetPinSet then
-		local dset = S.GetPinSet("dungeons")
-		if dset then
-			local instLayerOn = false
-			if D then
-				for _, cat in ipairs(D.cats) do
-					if cat.icon == "instance" and ns.IsLayerCatOn(cat.id) then instLayerOn = true; break end
-				end
-			end
-			openMapDungeons = (ns.db.enabled and D ~= nil and stitch.enabled
-				and not IsFocusOnly()
-				and stitch.DungeonMapsOn and stitch.DungeonMapsOn()
-				and stitch.db.icons ~= false
-				and (instLayerOn or ns.RefLayerMode() == "dungeon")) == true
-			S.SetPinSetOn(dset, openMapDungeons)
-		end
-	end
+	local openMapDungeons = SyncOpenMapPinSets()
+	UpdateNonStitchedPorts()
 
 	if canBuild then
 		local u, v, zoom
@@ -477,7 +630,7 @@ local function Rebuild(duringFlight)
 			for i = 1, #D.x do
 				if CanLoadPin(i, skipInstance) then
 					local pu, pv = ns.WorldUV(i)
-					local alwaysOn = view.searchSet == nil and (ns.TrackedContains(i) or i == ns.FocusedPin())
+					local alwaysOn = view.searchSet == nil and IsPriorityPin(i)
 					if pu and (alwaysOn or (pu >= w[1] and pu <= w[2] and pv >= w[3] and pv <= w[4])) and Passes(i) then
 						local x, y = stitch.FromWorld(view.curMap, pu, pv)
 						view.posX[i], view.posY[i] = x, y
@@ -533,6 +686,12 @@ local function Resize()
 		if i == view.hoverPin and a < HOVER_MIN_ALPHA then dropHover = true end
 	end
 	if dropHover then SetHover(nil) else DrawLinks() end
+	if view.nPortBtns and view.nPortBtns > 0 then
+		local sz = PortPinSize()
+		for n = 1, view.nPortBtns do
+			view.portBtns[n]:SetSize(sz, sz)
+		end
+	end
 end
 
 local function PinAt(cx, cy)
@@ -599,7 +758,24 @@ OnUpdate = function()
 			if not autoSwitched and not justOpened
 				and not (ns.IsInSidebarNav and ns.IsInSidebarNav())
 				and not (ns.IsRestoringNav and ns.IsRestoringNav()) then
-				if ns.OnUserMapNavigate then ns.OnUserMapNavigate(true) end
+				if IsDungeonOnly() then
+					local hasLock = (ns.PinnedRefZone and ns.PinnedRefZone() ~= nil)
+						or (ns.HasDungeonContextLock and ns.HasDungeonContextLock())
+					local newInfo = map and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(map) or nil
+					local D = ns.DATA
+					if not hasLock then
+						if newInfo and newInfo.mapType and newInfo.mapType < Enum.UIMapType.Zone
+							and D and D.dungeons and D.dungeons[prevMap] and #D.dungeons[prevMap] > 0
+							and ns.LockDungeonContext then
+							ns.LockDungeonContext(prevMap, true)
+						end
+					elseif ns.IsDungeonZoomOutLock and ns.IsDungeonZoomOutLock()
+						and newInfo and newInfo.mapType and newInfo.mapType >= Enum.UIMapType.Zone then
+						if ns.OnUserMapNavigate then ns.OnUserMapNavigate(true, true) end
+					end
+				elseif ns.OnUserMapNavigate then
+					ns.OnUserMapNavigate(true)
+				end
 			end
 		end
 	end
@@ -625,7 +801,7 @@ OnUpdate = function()
 		if view.win and WindowStale(animating) then view.dirty = true end
 	end
 	if not animating and (camMoved or settledFlight or view.dirty) and ns.ViewZoneMap then
-		local vz = ns.ViewZoneMap()
+		local vz = (ns.AutoZoneMap and ns.AutoZoneMap()) or ns.ViewZoneMap()
 		if vz and vz ~= view.curViewZone then
 			if stitch and stitch.userDraggedAt and (GetTime() - stitch.userDraggedAt) < 1.5
 				and not (ns.IsInSidebarNav and ns.IsInSidebarNav())
@@ -701,6 +877,10 @@ function ns.SetSearch(set)
 	ns.Refresh()
 end
 
+function ns.IsSearchActive()
+	return view.searchSet ~= nil
+end
+
 function ns.ShownCount() return #view.shown end
 function ns.CurrentMap() return view.curMap end
 function ns.HotButton() return view.hot end
@@ -736,11 +916,15 @@ local function OnHotClick()
 			ns.Focus(pin)
 		end
 	else
-		local tq = ns.TrackedQuestForPin and ns.TrackedQuestForPin(pin) or nil
+		local dungeonOnly = IsDungeonOnly()
+		local tq, tOwner
+		if ns.TrackedQuestForPin then
+			tq, tOwner = ns.TrackedQuestForPin(pin)
+		end
 		if not tq and ns.IsTrackerTab and ns.IsTrackerTab() and ns.LogQuestIDForPin then
 			tq = ns.LogQuestIDForPin(pin)
 		end
-		if tq and ns.QuestClicked then
+		if tq and not dungeonOnly and ns.QuestClicked then
 			ns.QuestClicked(tq, "toggle", true, true)
 			return
 		end
@@ -748,18 +932,21 @@ local function OnHotClick()
 		local questPin = nil
 		if ic == "quest" or ic == "repeatable" then
 			questPin = pin
+		elseif dungeonOnly and ns.RefLayerContains and ns.RefLayerContains(pin) and ic ~= "instance" then
+			questPin = (ns.RefLayerOwnerPin and ns.RefLayerOwnerPin(pin))
+				or (D.qid[pin] ~= 0 and ns.QuestPin and ns.QuestPin(D.qid[pin])) or nil
 		elseif ic == "turnin" or ic == "quest_objective" then
-			questPin = (D.qid[pin] ~= 0 and ns.QuestPin and ns.QuestPin(D.qid[pin])) or nil
+			questPin = tOwner or (D.qid[pin] ~= 0 and ns.QuestPin and ns.QuestPin(D.qid[pin])) or nil
 		end
 		local focusTarget = questPin or pin
 		if sel and focusTarget == sel and (not questPin or (ns.db and (ns.db.panelTab == "zone" or ns.db.panelTab == "dungeon" or ns.db.panelTab == "tracker"))) then
 			ns.SetFocusedPin(nil)
-			if ns.CloseQuestDetailsIfShown then ns.CloseQuestDetailsIfShown() end
+			if questPin and ns.CloseQuestDetailsIfShown then ns.CloseQuestDetailsIfShown() end
 		else
 			ns.SetFocusedPin(focusTarget)
 			if ns.SyncQuestDetailsPane then ns.SyncQuestDetailsPane(focusTarget) end
 			if questPin and ns.RevealQuestInPanel then
-				ns.RevealQuestInPanel(questPin, nil, false, true)
+				ns.RevealQuestInPanel(questPin, dungeonOnly and "dungeon" or nil, false, true)
 			end
 		end
 	end
@@ -787,6 +974,9 @@ local function Init()
 	local stitch = ns.StitchWorld()
 	if stitch and stitch.RefreshDungeonCard then
 		hooksecurefunc(stitch, "RefreshDungeonCard", function() view.dirty = true end)
+	end
+	if stitch and stitch.Refresh then
+		hooksecurefunc(stitch, "Refresh", SyncOpenMapPinSets)
 	end
 	if WorldMapFrame and WorldMapFrame.AddCanvasClickHandler then
 		WorldMapFrame:AddCanvasClickHandler(OnCanvasRightClickWaypoint, 1100)
@@ -837,6 +1027,14 @@ function ns:PLAYER_REGEN_ENABLED()
 	ns.events:UnregisterEvent("PLAYER_REGEN_ENABLED")
 	if view.hot and view.hot.SetPassThroughButtons then
 		view.hot:SetPassThroughButtons("RightButton")
+	end
+	if view.portBtns then
+		for _, b in ipairs(view.portBtns) do
+			if b.pendingPassThrough and b.SetPassThroughButtons then
+				b.pendingPassThrough = nil
+				b:SetPassThroughButtons("RightButton")
+			end
+		end
 	end
 end
 

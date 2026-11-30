@@ -365,6 +365,30 @@ function ns.ViewZoneMap()
 	return mapID
 end
 
+function ns.AutoSwitchEnabled()
+	local stitch = ns.StitchWorld and ns.StitchWorld()
+	return not (stitch and stitch.db and stitch.db.autoSwitch == false)
+end
+
+-- Returns the effective Auto zone map: follows the seamless camera's zone in view when
+-- "Load the zone in view" (`autoSwitch`) is enabled, or stays on the loaded host map when disabled.
+function ns.AutoZoneMap()
+	if ns.AutoSwitchEnabled() then
+		return ns.ViewZoneMap()
+	end
+	local mapID = (ns.CurrentMap and ns.CurrentMap()) or (WorldMapFrame and WorldMapFrame:GetMapID())
+	if mapID then
+		local info = C_Map.GetMapInfo(mapID)
+		if info and info.mapType and info.mapType >= Enum.UIMapType.Zone then return mapID end
+	end
+	local best = C_Map.GetBestMapForUnit("player")
+	if best and best ~= 0 then
+		local info = C_Map.GetMapInfo(best)
+		if info and info.mapType and info.mapType >= Enum.UIMapType.Zone then return best end
+	end
+	return mapID
+end
+
 function ns.SetWaypoint(i)
 	local D = ns.DATA
 	if not (D and i) then return end
@@ -479,6 +503,14 @@ function ns.HighlightDungeonBoss(bossName)
 	end
 end
 
+function ns.FocusedDungeonBoss()
+	local stitch = ns.StitchWorld()
+	if stitch and stitch.FocusedDungeonBoss then
+		return stitch.FocusedDungeonBoss()
+	end
+	return nil
+end
+
 function ns.FocusDungeonBoss(bossName)
 	local stitch = ns.StitchWorld()
 	return (stitch and stitch.FocusDungeonBoss and stitch.FocusDungeonBoss(bossName)) == true
@@ -503,4 +535,108 @@ function ns.DungeonBossFloor(instID, dungName, bossName)
 		return stitch.DungeonBossFloor(instID, dungName, bossName)
 	end
 	return nil, 0, false, 0, nil
+end
+
+---------------------------------------------------------------------------
+-- Pure Transport Dock Queries (OpenMap Places.transports, stitched + away)
+---------------------------------------------------------------------------
+local transportCache = {}
+
+local function ResolveTransportDest(S, d)
+	if not d[6] then return nil, nil end
+	local away = S and S.AWAY_MAP and S.AWAY_MAP[d[6]]
+	if away then
+		local info = C_Map.GetMapInfo(away)
+		return away, info and info.name or nil
+	end
+	if S and S.FromYards and S.ChainAt then
+		local tu, tv = S.FromYards(d[6], d[7], d[8])
+		if tu then
+			local chain = S.ChainAt(tu, tv)
+			local destMap = chain and chain[#chain]
+			local info = destMap and C_Map.GetMapInfo(destMap)
+			return destMap, info and info.name or nil
+		end
+	end
+	local ok, destMap = pcall(C_Map.GetMapPosFromWorldPos, d[6], CreateVector2D(d[7], d[8]))
+	if ok and type(destMap) == "number" and not issecretvalue(destMap) then
+		local info = C_Map.GetMapInfo(destMap)
+		return destMap, info and info.name or nil
+	end
+	return nil, nil
+end
+
+function ns.TransportsOnMap(mapID)
+	if not (mapID and ns.HasTransportData and ns.HasTransportData()) then return nil end
+	local faction = (UnitFactionGroup and UnitFactionGroup("player")) or ""
+	local key = tostring(mapID) .. ":" .. faction
+	local cached = transportCache[key]
+	if cached then return cached end
+
+	local om = ns.OM
+	local S = om and om.MapStitch
+	local list = {}
+	local isWorld = (S ~= nil and mapID == S.WORLD)
+	local isCity = ns.IsCityMap(mapID)
+
+	for _, d in ipairs(om.MapPlaces.transports) do
+		if not d.faction or d.faction == faction then
+			local px, py = nil, nil
+			local onThisMap = false
+			if S and S.AWAY_MAP and S.AWAY_MAP[d[3]] == mapID then
+				local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, d[3], CreateVector2D(d[4], d[5]), mapID)
+				if ok and pos then
+					local x, y = pos.x, pos.y
+					if not x and pos.GetXY then x, y = pos:GetXY() end
+					if type(x) == "number" and type(y) == "number" and not issecretvalue(x) and not issecretvalue(y)
+						and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+						px, py = x, y
+					end
+				end
+				onThisMap = true
+			elseif S and S.FromYards and S.Rect then
+				local u, v = S.FromYards(d[3], d[4], d[5])
+				if u then
+					if isWorld then
+						px, py, onThisMap = u, v, true
+					else
+						local l, r, t, b = S.Rect(mapID)
+						if l and r > l and b > t and u >= l and u <= r and v >= t and v <= b then
+							local matched = isCity
+							if not matched and S.ChainAt then
+								local chain = S.ChainAt(u, v)
+								for _, cid in ipairs(chain) do
+									if cid == mapID then matched = true; break end
+								end
+							elseif not matched then
+								matched = true
+							end
+							if matched then
+								px, py, onThisMap = (u - l) / (r - l), (v - t) / (b - t), true
+							end
+						end
+					end
+				end
+			end
+			if onThisMap then
+				local destMap, destName = ResolveTransportDest(S, d)
+				list[#list + 1] = {
+					kind = d[1],
+					route = d[2],
+					x = px,
+					y = py,
+					destMap = destMap,
+					destName = destName,
+				}
+			end
+		end
+	end
+
+	transportCache[key] = list
+	return list
+end
+
+function ns.TransportCountOnMap(mapID)
+	local list = ns.TransportsOnMap(mapID)
+	return list and #list or 0
 end

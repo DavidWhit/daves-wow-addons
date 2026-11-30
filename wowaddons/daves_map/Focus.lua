@@ -23,6 +23,8 @@ local state = {
 	inSidebarNav = false,  -- true while ShowPinMap is switching maps for a sidebar link
 	sidebarNavAt = 0,
 	refSet = {},
+	refOwnerPin = {},
+	refPinState = {},
 	refCount = 0,
 	pendingOpen = nil,
 	ownOpen = nil,
@@ -258,8 +260,8 @@ function ns.SidebarDestZone()
 	return state.sidebarDestZone
 end
 
-function ns.NoteSidebarNavTarget(pinOrMap)
-	local z = (pinOrMap and ns.P and ns.P.zone and ns.P.zone[pinOrMap]) or pinOrMap
+function ns.NoteSidebarNavTarget(pinOrMap, isMap)
+	local z = isMap and pinOrMap or ((pinOrMap and ns.P and ns.P.zone and ns.P.zone[pinOrMap]) or pinOrMap)
 	if type(z) == "number" and z ~= 0 then
 		state.sidebarDestZone = z
 	end
@@ -278,6 +280,8 @@ local function SyncSuspendAutoSwitch()
 	local stitch = ns.StitchWorld and ns.StitchWorld()
 	if stitch then
 		stitch.suspendAutoSwitch = (state.refPinnedMap ~= nil)
+			or (state.refMode == "dungeon" and ns.HasDungeonContextLock and ns.HasDungeonContextLock())
+			or (state.refMode == "zone" and ns.HasZoneContextLock and ns.HasZoneContextLock())
 	end
 end
 
@@ -297,24 +301,37 @@ function ns.PinRefZone(mapID, allowAnyZone)
 	if D and D.dungeons and D.dungeons[mapID] and #D.dungeons[mapID] > 0 then
 		state.refPinnedMap = mapID
 		SyncSuspendAutoSwitch()
+	else
+		SyncSuspendAutoSwitch()
 	end
 end
 
-function ns.OnUserMapNavigate(quiet)
-	local browsedAway = false
-	if ns.MarkDungeonBrowseOther and not (ns.IsDungeonViewShown and ns.IsDungeonViewShown()) then
-		browsedAway = ns.MarkDungeonBrowseOther() == true
+function ns.OnUserMapNavigate(quiet, explicit)
+	if state.refMode == "dungeon" then
+		-- Selected Dungeon, live instance, and clicked/revealed dungeon locks stay completely
+		-- decoupled from world-map navigation; only a transient zoom-out Auto hold releases when
+		-- navigating back into a zone.
+		if not (ns.IsDungeonZoomOutLock and ns.IsDungeonZoomOutLock()) then
+			return false
+		end
+	elseif state.refMode == "zone" then
+		-- Selected Zone stays pinned across ALL world-map navigation (panning, zooming, top map
+		-- dropdown, and Find Me) -- identical to a selected Dungeon; Auto mode follows map navigation.
+		if ns.HasZoneSelectLock and ns.HasZoneSelectLock() then
+			return false
+		end
 	end
 	local hadLock = state.refPinnedMap ~= nil or state.sidebarDestZone ~= nil
-		or (ns.HasRefContextLock and ns.HasRefContextLock())
-	if not (hadLock or browsedAway) then return false end
+		or (state.refMode == "zone" and ns.HasZoneContextLock and ns.HasZoneContextLock())
+		or (state.refMode == "dungeon" and ns.HasDungeonContextLock and ns.HasDungeonContextLock())
+	if not hadLock then return false end
 	state.refPinnedMap = nil
 	state.sidebarDestZone = nil
 	state.refMap = nil
 	SyncSuspendAutoSwitch()
-	if ns.ClearRefContext then
-		ns.ClearRefContext()
-	elseif ns.ClearDungeonContext then
+	if state.refMode == "zone" and ns.ClearZoneContext then
+		ns.ClearZoneContext()
+	elseif state.refMode == "dungeon" and ns.ClearDungeonContext then
 		ns.ClearDungeonContext()
 	end
 	if not quiet then
@@ -338,36 +355,41 @@ end
 function ns.SetRefLayer(mode, silent, keepLockedPin)
 	if mode ~= "zone" and mode ~= "dungeon" then mode = nil end
 	local clearedPin = false
-	if mode == nil and not keepLockedPin and state.lockedPin ~= nil then
+	if (mode == nil or mode ~= state.refMode) and not keepLockedPin and state.lockedPin ~= nil then
 		state.lockedPin = nil
 		clearedPin = true
 	end
 	if state.refMode == mode and not clearedPin then return false end
+	local prevMode = state.refMode
 	state.refMode = mode
 	state.refMap = nil
 	state.refPinnedMap = nil
 	state.sidebarDestZone = nil
+	if prevMode == "zone" and mode ~= "zone" and not (ns.HasZoneSelectLock and ns.HasZoneSelectLock()) then
+		if ns.ClearZoneContext then ns.ClearZoneContext() end
+	elseif prevMode == "dungeon" and mode ~= "dungeon" and not (ns.HasDungeonSelectLock and ns.HasDungeonSelectLock()) then
+		if ns.ClearDungeonContext then ns.ClearDungeonContext() end
+	end
 	SyncSuspendAutoSwitch()
 	state.refCount = 0
 	wipe(state.refSet)
+	wipe(state.refOwnerPin)
+	wipe(state.refPinState)
 	if mode == "dungeon" then
-		local zMap = (ns.ActiveDungeonZone and ns.ActiveDungeonZone()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
+		if ns.HydrateSelectedDungeon then ns.HydrateSelectedDungeon() end
+		local zMap = (ns.ActiveDungeonZone and ns.ActiveDungeonZone()) or (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
 		if ns.HasDungeonContextLock and ns.HasDungeonContextLock() then
 			ns.PinRefZone(zMap, false)
 		end
 		if ns.RefreshRefLayerSet then ns.RefreshRefLayerSet(zMap) end
 	elseif mode == "zone" then
-		local zMap = (ns.ActiveZoneContext and ns.ActiveZoneContext()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
+		if ns.HydrateSelectedZone then ns.HydrateSelectedZone() end
+		local zMap = (ns.ActiveZoneContext and ns.ActiveZoneContext()) or (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.CurrentMap and ns.CurrentMap())
 		if ns.HasZoneContextLock and ns.HasZoneContextLock() then
 			ns.PinRefZone(zMap, true)
 		end
 		if ns.RefreshRefLayerSet then ns.RefreshRefLayerSet(zMap) end
 	elseif mode == nil then
-		if ns.ClearRefContext then
-			ns.ClearRefContext()
-		elseif ns.ClearDungeonContext then
-			ns.ClearDungeonContext()
-		end
 		if clearedPin and not state.focusFor then ns.CloseQuestDetailsIfShown() end
 	end
 	if not silent then
@@ -381,8 +403,89 @@ function ns.SetRefLayer(mode, silent, keepLockedPin)
 	return true
 end
 
+local function RecordRefPinMeta(target, ownerPin, pinState)
+	if not target then return end
+	if ownerPin and not state.refOwnerPin[target] then
+		state.refOwnerPin[target] = ownerPin
+	end
+	if pinState == "ready" then
+		state.refPinState[target] = "ready"
+	elseif pinState == "log" and state.refPinState[target] ~= "ready" then
+		state.refPinState[target] = "log"
+	end
+end
+
+local function AddDungeonQuestRefPins(pin, hideDone, outSet)
+	local D = ns.DATA
+	local st = ns.PinQuestState(pin)
+	if st == "done" then
+		if not hideDone then
+			RecordRefPinMeta(pin, pin, nil)
+			if not outSet[pin] then
+				outSet[pin] = true
+				return 1
+			end
+		end
+		return 0
+	end
+	local endp = D.endp[pin] ~= 0 and D.endp[pin] or nil
+	local mappedEnd = (endp and HasMapPos(endp)) and endp or nil
+	if st == "ready" then
+		local target = mappedEnd or pin
+		if target then
+			RecordRefPinMeta(target, pin, "ready")
+			if not outSet[target] then
+				outSet[target] = true
+				return 1
+			end
+		end
+		return 0
+	elseif st == "log" then
+		local hasMapped, added = false, 0
+		for _, o in ipairs(D.obj and D.obj[pin] or {}) do
+			if HasMapPos(o) then
+				hasMapped = true
+				RecordRefPinMeta(o, pin, "log")
+				if not outSet[o] then
+					outSet[o] = true
+					added = added + 1
+				end
+			end
+		end
+		if hasMapped then return added > 0 and 1 or 0 end
+		local fallback = mappedEnd or pin
+		if fallback then
+			RecordRefPinMeta(fallback, pin, "log")
+			if not outSet[fallback] then
+				outSet[fallback] = true
+				return 1
+			end
+		end
+		return 0
+	end
+	RecordRefPinMeta(pin, pin, nil)
+	if not outSet[pin] then
+		outSet[pin] = true
+		return 1
+	end
+	return 0
+end
+
+local function RecordDungeonRelatedPin(pin, relSet)
+	local D = ns.DATA
+	if not (D and pin and pin ~= 0) then return end
+	relSet[pin] = true
+	local endp = D.endp and D.endp[pin]
+	if endp and endp ~= 0 then relSet[endp] = true end
+	for _, o in ipairs(D.obj and D.obj[pin] or {}) do
+		if o and o ~= 0 then relSet[o] = true end
+	end
+end
+
 function ns.RefreshRefLayerSet(zMap)
 	wipe(state.refSet)
+	wipe(state.refOwnerPin)
+	wipe(state.refPinState)
 	state.refCount = 0
 	local D, db = ns.DATA, ns.db
 	if db and (db.panelTab == "tracker" or db.panelTab == "layers") then
@@ -399,18 +502,14 @@ function ns.RefreshRefLayerSet(zMap)
 		state.refMap = nil
 		return
 	end
-	local useMap = state.refPinnedMap or zMap
-	if state.refMode == "dungeon" and not state.refPinnedMap and ns.ActiveDungeonZone then
-		local activeDZ = ns.ActiveDungeonZone()
-		if activeDZ then useMap = activeDZ end
-	end
-	if not useMap then
-		state.refMap = nil
-		return
-	end
-	state.refMap = useMap
 	local hideDone = db.hideCompleted == true
 	if state.refMode == "zone" then
+		local useMap = (ns.ActiveZoneContext and ns.ActiveZoneContext()) or state.refPinnedMap or zMap
+		if not useMap then
+			state.refMap = nil
+			return
+		end
+		state.refMap = useMap
 		local dungQuestPins = {}
 		local zoneDungs = D.dungeons and D.dungeons[useMap]
 		if zoneDungs then
@@ -427,26 +526,105 @@ function ns.RefreshRefLayerSet(zMap)
 				state.refCount = state.refCount + 1
 			end
 		end
+		if state.lockedPin and ns.PassesPlayerFilter(state.lockedPin) then
+			local ic = D.cats[D.cat[state.lockedPin]].icon
+			if ic == "quest" or ic == "repeatable" or ic == "instance" then
+				state.refSet[state.lockedPin] = true
+			end
+		end
 	elseif state.refMode == "dungeon" then
-		local zoneDungs = D.dungeons and D.dungeons[useMap]
-		if zoneDungs then
-			for _, d in ipairs(zoneDungs) do
-				if d.pin and d.pin ~= 0 then
-					state.refSet[d.pin] = true
+		local activeMap, activeDung
+		if ns.ActiveDungeonContext then
+			activeMap, activeDung = ns.ActiveDungeonContext()
+		end
+		local useMap = activeMap or state.refPinnedMap or zMap
+		state.refMap = useMap
+		local d = activeDung and activeDung.dungeon or nil
+		local dungRelated = {}
+		if d then
+			if d.pin and d.pin ~= 0 then
+				state.refSet[d.pin] = true
+				dungRelated[d.pin] = true
+			end
+			local dungPinSet, dungQidSet = {}, {}
+			for _, qi in ipairs(d.quests or {}) do
+				if ns.PassesPlayerFilter(qi) then
+					dungPinSet[qi] = true
+					local dq = D.qid[qi]
+					if dq and dq ~= 0 then dungQidSet[dq] = true end
 				end
-				for _, qi in ipairs(d.quests or {}) do
-					if not state.refSet[qi] and ns.PassesPlayerFilter(qi) and not (hideDone and ns.PinDone(qi)) then
-						state.refSet[qi] = true
-						state.refCount = state.refCount + 1
+			end
+			local seenChain = {}
+			for _, qi in ipairs(d.quests or {}) do
+				if ns.PassesPlayerFilter(qi) then
+					local ch = ns.ChainFor and ns.ChainFor(qi)
+					if ch and ch.steps and #ch.steps > 1 then
+						local starter = ch.steps[1]
+						if not seenChain[starter] then
+							seenChain[starter] = true
+							local lastIdx, allDungDone = #ch.steps, false
+							if ns.DungeonChainScope then
+								lastIdx, allDungDone = ns.DungeonChainScope(ch, dungPinSet, dungQidSet)
+							end
+							if allDungDone then
+								for n = 1, lastIdx do
+									RecordDungeonRelatedPin(ch.steps[n], dungRelated)
+								end
+								if not hideDone then
+									state.refCount = state.refCount + AddDungeonQuestRefPins(ch.steps[lastIdx] or starter, false, state.refSet)
+								end
+							else
+								local dungReady, dungLog, chainReady, chainLog, availPin, undonePin
+								for n = 1, lastIdx do
+									local s = ch.steps[n]
+									RecordDungeonRelatedPin(s, dungRelated)
+									local sst = ns.PinQuestState(s)
+									if sst ~= "done" then
+										if not undonePin then undonePin = s end
+										if sst == "avail" and not availPin then availPin = s end
+										local isDStep = dungPinSet[s] or (D.qid[s] ~= 0 and dungQidSet[D.qid[s]])
+										if sst == "ready" then
+											if isDStep and not dungReady then dungReady = s end
+											if not chainReady then chainReady = s end
+										elseif sst == "log" then
+											if isDStep and not dungLog then dungLog = s end
+											if not chainLog then chainLog = s end
+										end
+									end
+								end
+								local bestPin = dungReady or dungLog or chainReady or chainLog or availPin or undonePin
+								if bestPin then
+									state.refCount = state.refCount + AddDungeonQuestRefPins(bestPin, hideDone, state.refSet)
+								elseif not hideDone then
+									state.refCount = state.refCount + AddDungeonQuestRefPins(starter, false, state.refSet)
+								end
+							end
+						end
+					else
+						RecordDungeonRelatedPin(qi, dungRelated)
+						state.refCount = state.refCount + AddDungeonQuestRefPins(qi, hideDone, state.refSet)
 					end
 				end
 			end
 		end
-	end
-	if state.lockedPin and ns.PassesPlayerFilter(state.lockedPin) then
-		local ic = D.cats[D.cat[state.lockedPin]].icon
-		if ic == "quest" or ic == "repeatable" or ic == "instance" then
-			state.refSet[state.lockedPin] = true
+		if state.lockedPin then
+			local lockedCat = D.cats[D.cat[state.lockedPin]]
+			local isBasePoi = lockedCat ~= nil
+				and ns.PassesPlayerFilter(state.lockedPin)
+				and ns.IsCategoryToggleableInLayers and ns.IsCategoryToggleableInLayers(lockedCat)
+				and ns.IsLayerCatOn and ns.IsLayerCatOn(lockedCat.id)
+			if dungRelated[state.lockedPin] and ns.PassesPlayerFilter(state.lockedPin) then
+				state.refSet[state.lockedPin] = true
+				local lockedIc = lockedCat and lockedCat.icon
+				local target = ns.ActivePinTarget and ns.ActivePinTarget(state.lockedPin) or nil
+				if target and target ~= state.lockedPin and dungRelated[target] then
+					state.refSet[target] = true
+					local lst = (lockedIc == "quest" or lockedIc == "repeatable") and ns.PinQuestState(state.lockedPin) or nil
+					RecordRefPinMeta(target, state.lockedPin, (lst == "ready" or lst == "log") and lst or nil)
+				end
+			elseif not isBasePoi and not (ns.IsSearchActive and ns.IsSearchActive()) then
+				state.lockedPin = nil
+			end
 		end
 	end
 end
@@ -454,6 +632,16 @@ end
 function ns.RefLayerContains(i)
 	if ns.IsTrackerTab and ns.IsTrackerTab() then return false end
 	return state.refMode ~= nil and state.refSet[i] == true
+end
+
+function ns.RefLayerOwnerPin(i)
+	if ns.IsTrackerTab and ns.IsTrackerTab() then return nil end
+	return state.refMode ~= nil and state.refOwnerPin[i] or nil
+end
+
+function ns.RefLayerPinState(i)
+	if ns.IsTrackerTab and ns.IsTrackerTab() then return nil end
+	return state.refMode ~= nil and state.refPinState[i] or nil
 end
 
 function ns.RefLayerSummary()
@@ -641,13 +829,13 @@ local function SetWorldMapID(mapID)
 	WorldMapFrame:SetMapID(mapID)
 end
 
-local function ShowMap(mapID)
+local function ShowMap(mapID, silentCombat)
 	if FlyToMap(mapID) then return true end
 	if not mapID or not (WorldMapFrame and WorldMapFrame:IsShown()) or mapID == WorldMapFrame:GetMapID() then
 		return false
 	end
 	if InCombatLockdown() then
-		ns.Print("can't change the map in combat.")
+		if not silentCombat then ns.Print("can't change the map in combat.") end
 		return false
 	end
 	SetWorldMapID(mapID)
@@ -710,7 +898,7 @@ local function PanZoomScrollContainer(x, y, zoomIn)
 	return true
 end
 
-function ns.ShowPinMap(i, close, fromSidebar)
+function ns.ShowPinMap(i, close, fromSidebar, silentCombat)
 	local P = ns.P
 	if not (P and i) then return false end
 	local targetZone = P.zone[i]
@@ -730,10 +918,13 @@ function ns.ShowPinMap(i, close, fromSidebar)
 	if u and stitch then
 		local cu, cv, zoom = stitch.ViewNow()
 		if cu and not close then
-			local hu, hv = stitch.ViewHalfExtents(zoom)
-			if math.abs(u - cu) < hu * IN_VIEW and math.abs(v - cv) < hv * IN_VIEW then
-				if fromSidebar then state.inSidebarNav = false end
-				return false
+			local minZoom = (targetZone and stitch.FitZoom and stitch.FitZoom(targetZone) or 0) * 0.75
+			if (zoom or 0) >= minZoom then
+				local hu, hv = stitch.ViewHalfExtents(zoom)
+				if math.abs(u - cu) < hu * IN_VIEW and math.abs(v - cv) < hv * IN_VIEW then
+					if fromSidebar then state.inSidebarNav = false end
+					return false
+				end
 			end
 		end
 		if FlyToMap(targetZone, u, v, close and STEP_ZOOM or nil) then
@@ -741,7 +932,7 @@ function ns.ShowPinMap(i, close, fromSidebar)
 			return true
 		end
 	end
-	result = ShowMap(targetZone)
+	result = ShowMap(targetZone, silentCombat)
 	if not Stitched() and targetZone and WorldMapFrame and WorldMapFrame:IsShown() and WorldMapFrame:GetMapID() == targetZone then
 		local x, y = ns.ProjectPin(targetZone, i)
 		if x and y and PanZoomScrollContainer(x, y, close == true) then
@@ -750,6 +941,136 @@ function ns.ShowPinMap(i, close, fromSidebar)
 	end
 	if fromSidebar then state.inSidebarNav = false end
 	return result
+end
+
+function ns.ShowZoneMap(mapID, fromSidebar, silentCombat)
+	if not mapID then return false end
+	if fromSidebar then
+		state.inSidebarNav = true
+		state.sidebarNavAt = GetTime()
+		state.sidebarDestZone = mapID
+	end
+	local stitch, S = ns.StitchWorld()
+	if not Stitched() and stitch and stitch.enabled and S and S.Rect and S.Rect(mapID)
+		and WorldMapFrame and WorldMapFrame:IsShown() and not InCombatLockdown() then
+		SetWorldMapID(mapID)
+	end
+	local result = ShowMap(mapID, silentCombat)
+	if fromSidebar then state.inSidebarNav = false end
+	return result
+end
+
+function ns.ShowPlayerMap(fromSidebar, snap)
+	if not (WorldMapFrame and WorldMapFrame:IsShown()) then return false end
+	local stitch, S = ns.StitchWorld()
+	if stitch and stitch.DungeonViewShown and stitch.DungeonViewShown() and stitch.CloseDungeonView then
+		stitch.CloseDungeonView()
+	end
+	local best = (MapUtil and MapUtil.GetDisplayableMapForPlayer and MapUtil.GetDisplayableMapForPlayer())
+		or C_Map.GetBestMapForUnit("player")
+	if not (best and best ~= 0) then
+		local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
+		best = curDung and curDung.zoneMap or nil
+	end
+	if not (best and best ~= 0) then return false end
+	if fromSidebar then
+		state.inSidebarNav = true
+		state.sidebarNavAt = GetTime()
+		state.sidebarDestZone = best
+	end
+	local moved, handled = false, false
+	if stitch and stitch.enabled and S and S.Rect and S.Rect(best) then
+		if not Stitched() and not InCombatLockdown() then
+			stitch.lastSwitchAt = GetTime()
+			SetWorldMapID(best)
+		end
+		if Stitched() and stitch.ToWorld then
+			handled = true
+			local pos = C_Map.GetPlayerMapPosition(best, "player")
+			local px, py
+			if pos then
+				px, py = pos.x, pos.y
+				if pos.GetXY then px, py = pos:GetXY() end
+			end
+			if type(px) == "number" and type(py) == "number" and not issecretvalue(px) and not issecretvalue(py) and (px ~= 0 or py ~= 0) then
+				local u, v = stitch.ToWorld(best, px, py)
+				if u and stitch.FitZoom then
+					local cu, cv, curZ = stitch.ViewNow()
+					local fitZ = stitch.FitZoom(best)
+					local targetZ = math.max(curZ or 1, fitZ)
+					local alreadyNear = false
+					if cu and curZ and curZ >= fitZ * 0.95 then
+						local hu, hv = stitch.ViewHalfExtents(curZ)
+						alreadyNear = math.abs(u - cu) < hu * IN_VIEW and math.abs(v - cv) < hv * IN_VIEW
+					end
+					if not alreadyNear then
+						if snap and stitch.ShowNow then
+							stitch.ShowNow(u, v, targetZ)
+							moved = true
+						elseif stitch.Fly then
+							stitch.Fly(u, v, targetZ)
+							moved = true
+						end
+					end
+				end
+			end
+			if not moved and not (ns.ViewZoneMap and ns.ViewZoneMap() == best) then
+				if snap and stitch.ShowNow and stitch.FitZoom then
+					local l, r, t, b = S.Rect(best)
+					if l and r and t and b then
+						stitch.ShowNow((l + r) / 2, (t + b) / 2, stitch.FitZoom(best))
+						moved = true
+					end
+				else
+					moved = FlyToMap(best)
+				end
+			end
+		end
+	end
+	if not handled and not InCombatLockdown() then
+		if WorldMapFrame:GetMapID() ~= best then
+			if stitch then stitch.lastSwitchAt = GetTime() end
+			SetWorldMapID(best)
+			moved = true
+		end
+		if not Stitched() and WorldMapFrame:GetMapID() == best then
+			local pos = C_Map.GetPlayerMapPosition(best, "player")
+			if pos then
+				local px, py = pos.x, pos.y
+				if pos.GetXY then px, py = pos:GetXY() end
+				if type(px) == "number" and type(py) == "number" and not issecretvalue(px) and not issecretvalue(py) and (px ~= 0 or py ~= 0) then
+					if PanZoomScrollContainer(px, py, true) then moved = true end
+				end
+			end
+		end
+	end
+	if fromSidebar then state.inSidebarNav = false end
+	return moved
+end
+
+function ns.ShowQuestFocusMap(questID, fromSidebar)
+	if not (WorldMapFrame and WorldMapFrame:IsShown() and type(questID) == "number" and not issecretvalue(questID) and questID ~= 0) then
+		return false
+	end
+	if ns.Calibrate then ns.Calibrate() end
+	local rawPin = ns.QuestPin and ns.QuestPin(questID) or nil
+	if not rawPin and ns.FindQuestPinsForTracker then
+		local foundPins = ns.FindQuestPinsForTracker(questID)
+		rawPin = foundPins and foundPins[1] or nil
+	end
+	if rawPin then
+		local target = ns.ActivePinTarget and ns.ActivePinTarget(rawPin) or rawPin
+		if target then
+			ns.ShowPinMap(target, false, fromSidebar, true)
+			return true
+		end
+	end
+	local mapID = ns.QuestUiMapID and ns.QuestUiMapID(questID, true) or (GetQuestUiMapID and GetQuestUiMapID(questID, true))
+	if type(mapID) == "number" and not issecretvalue(mapID) and mapID ~= 0 then
+		ns.ShowZoneMap(mapID, fromSidebar, true)
+		return true
+	end
+	return false
 end
 
 ---------------------------------------------------------------------------
@@ -783,15 +1104,14 @@ function ns.RestoreMapState(mapState)
 end
 
 function ns.FindPlayer()
-	local clearedLock = ns.OnUserMapNavigate(true)
-	local clearedBrowse = (ns.ClearDungeonBrowseOther and ns.ClearDungeonBrowseOther() == true) or false
+	local clearedLock = ns.OnUserMapNavigate(true, true)
 	local stitch = ns.StitchWorld()
 	if stitch and stitch.DungeonViewShown and stitch.DungeonViewShown() and stitch.CloseDungeonView then
 		stitch.CloseDungeonView()
 	end
 	if stitch and stitch.FindMe and stitch:FindMe(false) then
 		Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
-		if (clearedLock or clearedBrowse) and ns.Refresh then ns.Refresh() end
+		if clearedLock and ns.Refresh then ns.Refresh() end
 		return
 	end
 	local best = C_Map.GetBestMapForUnit("player")
@@ -811,7 +1131,7 @@ function ns.FindPlayer()
 			end
 		end
 	end
-	if (clearedLock or clearedBrowse) and ns.Refresh then ns.Refresh() end
+	if clearedLock and ns.Refresh then ns.Refresh() end
 end
 
 ---------------------------------------------------------------------------
@@ -878,7 +1198,7 @@ end
 function ns.QuestClicked(q, how, toggleSound, fromTracker)
 	if not (ns.db and type(q) == "number" and q ~= 0) or issecretvalue(q) then return nil end
 	-- Navigating from Blizzard's real Quest Log, Objective Tracker, or map quest pins releases any Zone/Dungeon sidebar lock.
-	local unlockedRef = ns.OnUserMapNavigate(true)
+	local unlockedRef = ns.OnUserMapNavigate(true, true)
 	local rawPin = (ns.DATA and ns.Calibrate()) and ns.QuestPin(q) or nil
 	if not rawPin and fromTracker and ns.FindQuestPinsForTracker then
 		local foundPins = ns.FindQuestPinsForTracker(q)
@@ -1048,7 +1368,7 @@ local function OnQuestDetails(q)
 	if state.inQuestDetails or state.ownOpen or type(q) ~= "number" or issecretvalue(q) then
 		return
 	end
-	ns.OnUserMapNavigate(false)
+	ns.OnUserMapNavigate(false, true)
 	if ns.QuestInLog(q) and ns.OpenTrackerTab then
 		state.detailsHadPriorDetail = ns.PanelUI and ns.PanelUI.detailQuestID or nil
 		state.detailsOpenedByBlizzQ = q
@@ -1068,6 +1388,10 @@ function ns.MarkMapShownNow()
 	state.mapShownAt = GetTime()
 end
 
+function ns.IsOwnMapOpen()
+	return state.ownOpen == true
+end
+
 function ns.InitFocus()
 	if state.hooksInstalled then return end
 	state.hooksInstalled = true
@@ -1076,14 +1400,24 @@ function ns.InitFocus()
 	ns.events:RegisterEvent("QUEST_ACCEPTED")
 	ns.events:RegisterEvent("QUEST_REMOVED")
 	UpdateFocus(true)
-	if ns.db and (ns.db.panelTab == "zone" or ns.db.panelTab == "dungeon") then
-		state.refMode = ns.db.panelTab
-	end
 
 	local stitch = ns.StitchWorld and ns.StitchWorld()
 	if stitch then
-		stitch.onUserMapNav = function()
-			ns.OnUserMapNavigate(false)
+		stitch.onUserMapNav = function(targetMapID, isExplicit)
+			if state.refMode == "dungeon" and not isExplicit then
+				local hasLock = state.refPinnedMap ~= nil or (ns.HasDungeonContextLock and ns.HasDungeonContextLock())
+				local info = targetMapID and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(targetMapID) or nil
+				local isZoomOut = info and info.mapType and info.mapType < Enum.UIMapType.Zone
+				if hasLock then
+					if isZoomOut or not (ns.IsDungeonZoomOutLock and ns.IsDungeonZoomOutLock()) then
+						return
+					end
+				elseif isZoomOut and ns.LockDungeonContext then
+					ns.LockDungeonContext(ns.PanelUI and ns.PanelUI.zoneMap or nil, true)
+					return
+				end
+			end
+			ns.OnUserMapNavigate(false, isExplicit)
 		end
 	end
 
@@ -1098,7 +1432,7 @@ function ns.InitFocus()
 				return
 			end
 			if not state.ownOpen then
-				ns.OnUserMapNavigate(false)
+				ns.OnUserMapNavigate(false, true)
 			end
 			if GetTime() - state.mapShownAt > .1 then
 				if not state.ownOpen then Sound("IG_MAINMENU_OPTION_CHECKBOX_ON") end

@@ -67,6 +67,12 @@ Concrete, source-verified lessons captured from real bugs in `daves_*` addons on
 
 ## 5. Quest Completion, Async Data & Zero-Restart Assets
 
+- **Rule: Never treat an empty `GetRealmName()` as "character not ready" on WoW: Forever.**
+  - On WoW: Forever (`camelot`) shards, `GetRealmName()` can return `""` or `nil` permanently — even well after `PLAYER_LOGIN` and throughout gameplay (observed on shard `91`). Any per-character key helper that returns `nil` when `realm == ""` will silently fail every write to `SavedVariables`.
+  - **Use instead:** Validate `UnitName("player")` (`not name or issecretvalue(name) or name == "" or name == "Unknown" or (UNKNOWNOBJECT and name == UNKNOWNOBJECT)`), append `"-realm"` only when `GetRealmName()` is non-empty, and otherwise fall back to `name .. ":" .. UnitGUID("player")` (when `guid` is non-secret and non-empty) or `name`. Cache the resolved key once `PLAYER_LOGIN` has fired so hot paths don't re-allocate and restricted contexts can't cause `UnitName`/`UnitGUID` secret drift.
+- **Rule: Never gate user-selected Classic/Forever action-bar spells on `C_SpellBook.IsSpellKnown*`.**
+  - On WoW: Forever (`camelot`), `C_SpellBook.IsSpellKnownOrInSpellBook` and `C_SpellBook.IsSpellKnown` can return `false` for Classic ranked spells, engraved/rune custom spells (e.g. `402xxx`), and spells from another Warrior stance — even when the spell is actively on the player's action bar and returns valid icon/cooldown data via `C_Spell.GetSpellTexture` / `C_Spell.GetSpellCooldown`.
+  - **Use instead:** Display every user-watched spell unconditionally whenever `C_Spell.GetSpellTexture(resolved) or C_Spell.GetSpellTexture(id)` resolves an icon, and query cooldowns directly rather than hiding or force-disabling via `IsSpellKnown*`.
 - **Rule: Per-character quest completion on Forever.**
   - Always exclude quests currently in this character's log (`C_QuestLog.IsOnQuest`), require `C_QuestLog.IsQuestFlaggedCompleted(q) == true`, and gate account-wide quests (`C_QuestLog.IsAccountQuest(q)`) by a per-character `CharDB.doneQuests` table so alts don't show Warband completions as done.
 - **Rule: Prefer verified Blizzard atlases for new UI icons & slider thumbs.**

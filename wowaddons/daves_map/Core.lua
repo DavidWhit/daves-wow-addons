@@ -217,7 +217,7 @@ ns.NO_DATA = "Tell Dave to give me the data file."   -- shown in chat and on the
 
 local DEFAULTS = {
 	enabled = true,         -- draw the layer on the world map
-	panelTab = "layers",    -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon"
+	panelTab = "tracker",   -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon"
 	pinScale = 1.0,         -- pin size
 	panelScale = 1.0,       -- Dave's Map window scale (0.5..1.5, matching daves_sack)
 	background = 0.8,       -- Dave's Map background opacity (0.2..1.0, matching daves_sack)
@@ -257,6 +257,23 @@ local LAYER_EXCLUDED_ICONS = {
 	quest_objective = true,
 }
 
+ns.PORTS_LAYER_ID = "ports"
+
+function ns.HasTransportData()
+	if ns.OpenMapOn and ns.OpenMapOn() then return false end
+	local om = ns.OM
+	return (om ~= nil and om.MapPlaces ~= nil and type(om.MapPlaces.transports) == "table" and #om.MapPlaces.transports > 0) == true
+end
+
+function ns.SyncOpenMapTransports()
+	local stitch = ns.OM and ns.OM:GetModule("worldmap")
+	if stitch and stitch.db and not (ns.OpenMapOn and ns.OpenMapOn()) then
+		local on = ns.IsLayerCatOn(ns.PORTS_LAYER_ID)
+		stitch.db.boats = on
+		stitch.db.zeppelins = on
+	end
+end
+
 function ns.IsCategoryToggleableInLayers(cat)
 	return cat ~= nil and not LAYER_EXCLUDED_ICONS[cat.icon]
 end
@@ -284,6 +301,10 @@ function ns.SetAllOptionalLayers(on)
 			end
 		end
 	end
+	if on then
+		db.layerOn[ns.PORTS_LAYER_ID] = true
+	end
+	ns.SyncOpenMapTransports()
 end
 
 -- Default faction checkboxes for this character: Alliance + Neutral (or Horde + Neutral).
@@ -353,11 +374,17 @@ function ns:ADDON_LOADED(name)
 	-- while Zone / Dungeon quest markers remain explicit reference layers activated when clicked.
 	if daves_mapDB.dataSchema ~= 4 then
 		ns.SetAllOptionalLayers(true)
-		daves_mapDB.panelTab = "layers"
+		daves_mapDB.panelTab = "tracker"
 		daves_mapDB.dataSchema = 4
 	end
+	-- v0.9.30: enable Ports & Zeppelins once on existing saves without disturbing other layerOn choices.
+	if not daves_mapDB.portsLayerDefaultOn then
+		daves_mapDB.layerOn[ns.PORTS_LAYER_ID] = true
+		daves_mapDB.portsLayerDefaultOn = true
+	end
+	ns.SyncOpenMapTransports()
 	if daves_mapDB.panelTab ~= "layers" and daves_mapDB.panelTab ~= "tracker" and daves_mapDB.panelTab ~= "zone" and daves_mapDB.panelTab ~= "dungeon" then
-		daves_mapDB.panelTab = "layers"
+		daves_mapDB.panelTab = "tracker"
 	end
 
 	ns:InitOptions()
