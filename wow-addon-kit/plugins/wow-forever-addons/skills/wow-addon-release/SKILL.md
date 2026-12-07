@@ -25,13 +25,13 @@ Don't release with errors. Warnings need either a fix or a stated reason. If cha
 
 ## 3. Publish all `<addon>.zip` packages to the `releases` branch
 
-Whenever committing and pushing to `main`, update the orphan `releases` branch with fresh `<addon>.zip` archives for all 8 tracked `daves_*` addons (`daves_balls`, `daves_castbar`, `daves_chat`, `daves_map`, `daves_map_data`, `daves_map_textures`, `daves_outofmyway`, `daves_sack`):
+Whenever committing and pushing to `main`, update the orphan `releases` branch with fresh `<addon>.zip` archives for all 12 tracked `daves_*` addons (`daves_balls`, `daves_battletext`, `daves_castbar`, `daves_chat`, `daves_cooldown`, `daves_map`, `daves_map_data`, `daves_map_textures`, `daves_outofmyway`, `daves_plater`, `daves_sack`, `daves_stancebars`):
 
 ```powershell
 py -3 "${CLAUDE_PLUGIN_ROOT}/scripts/Publish-WowReleases.py" -Push
 ```
 
-`Publish-WowReleases.py` packs each addon's runtime files under `<addon>/...` (excluding `tools/`, `tests/`, `guides/`, `.vscode/`, `.luacheckrc`, `.pkgmeta`, `.gitignore`, `README.md`, `NOTES.md`, `*.zip`), generates an install `README.md` with versions and sizes, writes a single parentless (orphan) commit onto `refs/heads/releases` without switching the working tree, and force-pushes `releases` to `origin` so binary zips never bloat history. Pass `-OutputDir <dir>` to write the `.zip` files to a local folder instead.
+`Publish-WowReleases.py` packs each addon's runtime files under `<addon>/...` (excluding `tools/`, `tests/`, `guides/`, `.vscode/`, `.luacheckrc`, `.pkgmeta`, `.gitignore`, `README.md`, `NOTES.md`, `*.zip`), automatically splits any archive over `85 MB` into standard `<addon>-partN.zip` files (staying safely under GitHub's `100 MB` file limit), generates an install `README.md` with versions and sizes, writes a single parentless (orphan) commit onto `refs/heads/releases` without switching the working tree, and force-pushes `releases` to `origin` so binary zips never bloat history. Pass `-OutputDir <dir>` to write the `.zip` files to a local folder instead.
 
 ## 4. Build a single zip by hand (optional)
 

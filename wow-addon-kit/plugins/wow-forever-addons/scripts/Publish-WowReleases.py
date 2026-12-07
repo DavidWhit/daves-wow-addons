@@ -20,6 +20,8 @@ EXCLUDE_DIRS = {".git", ".vscode", "tests", "tools", "__pycache__", ".release", 
 EXCLUDE_FILES = [".luacheckrc", ".pkgmeta", ".gitignore", "README.md", "NOTES.md", "*.zip", "*.bak"]
 SKIP_ADDONS: set[str] = set()
 ZIP_TIMESTAMP = (2026, 1, 1, 0, 0, 0)
+# Stay comfortably below GitHub's 100 MB single-file hard limit (GH001).
+MAX_ZIP_BYTES = 85 * 1024 * 1024
 
 
 def _excluded_dir(name: str) -> bool:
@@ -55,24 +57,68 @@ def discover_addons(addons_root: str) -> list[tuple[str, str, dict[str, str]]]:
     return found
 
 
-def build_addon_zip(name: str, addon_dir: str, dest_zip: str) -> tuple[int, int]:
-    file_count = 0
-    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for dirpath, dirnames, filenames in os.walk(addon_dir):
-            dirnames[:] = sorted(d for d in dirnames if not _excluded_dir(d))
-            for fname in sorted(filenames):
-                if _excluded_file(fname):
-                    continue
-                full_path = os.path.join(dirpath, fname)
-                rel_path = os.path.relpath(full_path, addon_dir).replace("\\", "/")
-                arcname = f"{name}/{rel_path}"
-                info = zipfile.ZipInfo(arcname, date_time=ZIP_TIMESTAMP)
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o644 << 16
-                with open(full_path, "rb") as src_file:
-                    zf.writestr(info, src_file.read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
-                file_count += 1
-    return file_count, os.path.getsize(dest_zip)
+def _collect_addon_files(name: str, addon_dir: str) -> list[tuple[str, str]]:
+    files: list[tuple[str, str]] = []
+    for dirpath, dirnames, filenames in os.walk(addon_dir):
+        dirnames[:] = sorted(d for d in dirnames if not _excluded_dir(d))
+        for fname in sorted(filenames):
+            if _excluded_file(fname):
+                continue
+            full_path = os.path.join(dirpath, fname)
+            rel_path = os.path.relpath(full_path, addon_dir).replace("\\", "/")
+            files.append((f"{name}/{rel_path}", full_path))
+    return files
+
+
+def _write_zip_entry(zf: zipfile.ZipFile, arcname: str, full_path: str) -> None:
+    info = zipfile.ZipInfo(arcname, date_time=ZIP_TIMESTAMP)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o644 << 16
+    with open(full_path, "rb") as src_file:
+        zf.writestr(info, src_file.read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+
+
+def build_addon_zips(name: str, addon_dir: str, work_dir: str) -> list[tuple[str, str, int, int]]:
+    """Build <name>.zip, or split into <name>-partN.zip archives if over MAX_ZIP_BYTES."""
+    files = _collect_addon_files(name, addon_dir)
+    single_name = f"{name}.zip"
+    single_path = os.path.join(work_dir, single_name)
+
+    with zipfile.ZipFile(single_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for arcname, full_path in files:
+            _write_zip_entry(zf, arcname, full_path)
+
+    single_size = os.path.getsize(single_path)
+    if single_size <= MAX_ZIP_BYTES:
+        return [(single_name, single_path, len(files), single_size)]
+
+    # Re-pack into multiple standard .zip parts that extract cleanly into the same AddOns/<name>/ folder.
+    os.remove(single_path)
+    parts: list[tuple[str, str, int, int]] = []
+    part_idx = 1
+    part_name = f"{name}-part{part_idx}.zip"
+    part_path = os.path.join(work_dir, part_name)
+    zf = zipfile.ZipFile(part_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6)
+    part_count = 0
+
+    try:
+        for arcname, full_path in files:
+            if part_count > 0 and zf.fp is not None and zf.fp.tell() >= MAX_ZIP_BYTES:
+                zf.close()
+                parts.append((part_name, part_path, part_count, os.path.getsize(part_path)))
+                part_idx += 1
+                part_name = f"{name}-part{part_idx}.zip"
+                part_path = os.path.join(work_dir, part_name)
+                zf = zipfile.ZipFile(part_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6)
+                part_count = 0
+            _write_zip_entry(zf, arcname, full_path)
+            part_count += 1
+    finally:
+        zf.close()
+
+    if part_count > 0:
+        parts.append((part_name, part_path, part_count, os.path.getsize(part_path)))
+    return parts
 
 
 def format_size(num_bytes: int) -> str:
@@ -81,7 +127,7 @@ def format_size(num_bytes: int) -> str:
     return f"{num_bytes / 1024:.1f} KB"
 
 
-def build_releases_readme(entries: list[dict[str, str]], main_sha: str) -> str:
+def build_releases_readme(entries: list[dict[str, object]], main_sha: str) -> str:
     lines = [
         "# Dave's WoW: Forever Addons — Releases",
         "",
@@ -91,7 +137,8 @@ def build_releases_readme(entries: list[dict[str, str]], main_sha: str) -> str:
         "",
         "1. Click any `.zip` below and download it.",
         "2. Extract it into `World of Warcraft\\_forever_\\Interface\\AddOns\\` so the folder sits at `Interface\\AddOns\\<addon_name>\\`.",
-        "   - For **Dave's Map**, extract `daves_map.zip` together with its companion packages `daves_map_data.zip` (QuestieDB Forever pins) and `daves_map_textures.zip` (OpenMap seamless world & dungeon art).",
+        "   - For **Dave's Map**, extract `daves_map.zip` together with `daves_map_data.zip` (QuestieDB Forever pins) and all `daves_map_textures` archive part(s) (OpenMap seamless world & dungeon art).",
+        "   - If a large addon is split into `-part1.zip`, `-part2.zip`, ... (to stay under GitHub's 100 MB file limit), extract every part into `Interface\\AddOns\\` so they merge into one addon folder.",
         "3. Fully restart the WoW: Forever client (or `/reload` when updating Lua-only changes).",
         "",
         "## Addons",
@@ -100,8 +147,10 @@ def build_releases_readme(entries: list[dict[str, str]], main_sha: str) -> str:
         "| --- | --- | --- | --- | --- |",
     ]
     for e in entries:
+        zips = e["zips"]
+        links = ", ".join(f"[`{z}`]({z})" for z in zips)
         lines.append(
-            f"| **{e['title']}** (`{e['name']}`) | `v{e['version']}` | [`{e['zip_name']}`]({e['zip_name']}) | {e['size']} | {e['notes']} |"
+            f"| **{e['title']}** (`{e['name']}`) | `v{e['version']}` | {links} | {e['size']} | {e['notes']} |"
         )
     lines.append("")
     return "\n".join(lines)
@@ -149,27 +198,29 @@ def main(argv: list[str]) -> None:
         work_dir = out_dir or tmp_dir
         os.makedirs(work_dir, exist_ok=True)
 
-        entries: list[dict[str, str]] = []
+        entries: list[dict[str, object]] = []
         summary_parts: list[str] = []
         built_files: list[tuple[str, str]] = []
 
         for name, addon_dir, meta in addons:
-            zip_name = f"{name}.zip"
-            zip_path = os.path.join(work_dir, zip_name)
-            count, size_bytes = build_addon_zip(name, addon_dir, zip_path)
+            parts = build_addon_zips(name, addon_dir, work_dir)
             ver = meta.get("Version", "dev").lstrip("vV") or "dev"
-            size_str = format_size(size_bytes)
-            wowkit.host(f"Packed {zip_name} (v{ver}, {count} files, {size_str})")
+            total_bytes = sum(p[3] for p in parts)
+            size_str = format_size(total_bytes)
+            if len(parts) > 1:
+                size_str = f"{size_str} ({len(parts)} parts)"
+            for zip_name, zip_path, count, size_bytes in parts:
+                wowkit.host(f"Packed {zip_name} (v{ver}, {count} files, {format_size(size_bytes)})")
+                built_files.append((zip_name, zip_path))
             entries.append({
                 "name": name,
                 "title": meta.get("Title", name),
                 "version": ver,
-                "zip_name": zip_name,
+                "zips": [p[0] for p in parts],
                 "size": size_str,
                 "notes": meta.get("Notes", ""),
             })
             summary_parts.append(f"{name} v{ver}")
-            built_files.append((zip_name, zip_path))
 
         readme_path = os.path.join(work_dir, "README.md")
         with open(readme_path, "w", encoding="utf-8", newline="\n") as f:
@@ -177,7 +228,7 @@ def main(argv: list[str]) -> None:
         built_files.append(("README.md", readme_path))
 
         if out_dir:
-            wowkit.host(f"Wrote {len(entries)} addon zip(s) and README.md to {out_dir}")
+            wowkit.host(f"Wrote {len(built_files) - 1} addon zip(s) and README.md to {out_dir}")
             return
 
         tree_lines: list[str] = []
