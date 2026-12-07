@@ -20,9 +20,8 @@ function mod.SavedView(mapID)
 	local here = (MapUtil and MapUtil.GetDisplayableMapForPlayer and MapUtil.GetDisplayableMapForPlayer())
 		or C_Map.GetBestMapForUnit("player")
 	if mapID ~= here then return end
-	local pos = C_Map.GetPlayerMapPosition(mapID, "player")   -- (nil in instances)
-	local x, y = ns.Safe.XY(pos)
-	if ns.Safe.IsSecret(x) or ns.Safe.IsSecret(y) or not x or not y then return end
+	local _, x, y = ns.Safe.PlayerPos(mapID)   -- (nil in instances)
+	if not x or not y then return end
 	local u, v = mod.ToWorld(mapID, x, y)
 	if not u then return end
 	return u, v, math.huge

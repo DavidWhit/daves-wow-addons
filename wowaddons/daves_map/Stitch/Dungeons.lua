@@ -58,6 +58,10 @@ local WING_FLOORS = {
 	["Scarlet Monastery - Graveyard"] = "Graveyard", ["Scarlet Monastery - Library"] = "Library",
 	["Scarlet Monastery - Armory"] = "Armory", ["Scarlet Monastery - Cathedral"] = "Cathedral",
 }
+-- client/journal names that differ from Places.lua's instance names (#289)
+local NAME_ALIASES = {
+	["Stormwind Stockade"] = { "The Stockade", "The Stockades", "Stockade" },
+}
 local CARD_W = 270
 
 local map, sc, chooser, card
@@ -107,7 +111,12 @@ end
 -- a dungeon's map in this client (Blizzard's, found by its name), every floor of it
 local function BaseMap(inst)
 	local real = GetRealZoneText and inst[1] > 0 and Safe.Call(GetRealZoneText, inst[1])
-	return (real and real ~= "" and S.InstanceMap(real)) or S.InstanceMap(inst[2])
+	local id = (real and real ~= "" and S.InstanceMap(real)) or S.InstanceMap(inst[2])
+	if id then return id end
+	for _, alt in ipairs(NAME_ALIASES[inst[2]] or {}) do
+		id = S.InstanceMap(alt)
+		if id then return id end
+	end
 end
 
 local function Floors(id)
@@ -225,14 +234,107 @@ local function Atlas(tex, name, turn, ownSize)
 	return true
 end
 
--- Blizzard's map of it, else one drawn for WoW Forever's own dungeons (Data/DungeonDrawn.lua: by
--- mapID, or by name for one the game's tables have no mapID for yet, Places.lua's 0), else one built
--- from the game's minimap pictures (Data/DungeonMinimap.lua; first, with Options' "from the minimap").
--- Its second return says which: "blizzard", "drawn" or "minimap"
+function bossUI.NormName(s)
+	if type(s) ~= "string" then return "" end
+	return (s:lower():gsub("^the ", ""):gsub("[^%w]+", ""))
+end
+
+function bossUI.CacheKey(inst)
+	if not inst then return nil end
+	return tostring(inst[1] or 0) .. ":" .. bossUI.NormName(inst[2] or "")
+end
+
+-- Live Blizzard Dungeon Journal floor maps (EJ_GetInstanceInfo -> dungeonAreaMapID -> C_Map.GetMapArtLayerTextures)
+-- take first priority inside Dave's Map's dungeon view (unless the user explicitly enabled minimap floors),
+-- falling back cleanly to OpenMap's bundled Blizzard maps (Data/DungeonMaps.lua), hand-drawn Forever maps
+-- (Data/DungeonDrawn.lua), and minimap maps (Data/DungeonMinimap.lua).
+-- Its second return says which: "journal", "blizzard", "drawn", or "minimap".
+local function ClientJournalFloors(inst)
+	if not (inst and C_Map and C_Map.GetMapArtLayerTextures) then return nil end
+	bossUI.ejFloors = bossUI.ejFloors or {}
+	local key = bossUI.CacheKey(inst)
+	if key and bossUI.ejFloors[key] ~= nil then
+		return bossUI.ejFloors[key] or nil
+	end
+	local ejBusy = (EncounterJournal and EncounterJournal:IsShown()) == true
+	local uiMapID
+	if addonNs and addonNs.EJInstanceForDungeon then
+		local ej = addonNs.EJInstanceForDungeon(inst[1], inst[2])
+		if ej and ej.dungeonAreaMapID and ej.dungeonAreaMapID > 0 then
+			uiMapID = ej.dungeonAreaMapID
+		end
+	end
+	if not uiMapID then
+		uiMapID = BaseMap(inst)
+	end
+	if not uiMapID or uiMapID == 0 then
+		if key and not ejBusy then bossUI.ejFloors[key] = false end
+		return nil
+	end
+	local members = Floors(uiMapID)
+	local candidates = {}
+	if members and #members > 0 then
+		for _, m in ipairs(members) do
+			if m and m.mapID then
+				candidates[#candidates + 1] = { mapID = m.mapID, name = m.name }
+			end
+		end
+	else
+		local info = C_Map.GetMapInfo and Safe.Call(C_Map.GetMapInfo, uiMapID)
+		candidates[1] = { mapID = uiMapID, name = info and info.name or S.InstanceName(inst) }
+	end
+	-- Match OpenMap's floor metadata by floor name OR first tile fileID (preserving unnamed floors like UBRS)
+	-- and record `omToFloor[omIdx] = journalIdx` so shipped rare/fallback pins map onto the right journal floor.
+	local metaByName, metaByTile
+	local omFloors = inst[1] and inst[1] ~= 0 and ns.MapDungeonMaps and ns.MapDungeonMaps[inst[1]]
+	if omFloors then
+		metaByName, metaByTile = {}, {}
+		for omIdx, mf in ipairs(omFloors) do
+			if mf.name then metaByName[mf.name] = { idx = omIdx, floor = mf } end
+			if mf.tiles and mf.tiles[1] then metaByTile[mf.tiles[1]] = { idx = omIdx, floor = mf } end
+		end
+	end
+	local out = {}
+	local omToFloor = {}
+	for _, c in ipairs(candidates) do
+		local ok, tiles = pcall(C_Map.GetMapArtLayerTextures, c.mapID, 1)
+		if ok and type(tiles) == "table" and #tiles == 12 and tiles[1] then
+			local matched = (metaByTile and metaByTile[tiles[1]]) or (c.name and metaByName and metaByName[c.name]) or nil
+			local meta = matched and matched.floor or nil
+			local wing = meta and meta.wing or nil
+			if not wing and c.name then
+				for wName, fName in pairs(WING_FLOORS) do
+					if fName == c.name then wing = wName; break end
+				end
+			end
+			local jIdx = #out + 1
+			out[jIdx] = {
+				name = c.name,
+				tiles = tiles,
+				uiMapID = c.mapID,
+				wing = wing,
+				subzones = meta and meta.subzones or nil,
+			}
+			if matched and matched.idx then
+				omToFloor[matched.idx] = jIdx
+			end
+		end
+	end
+	if #out == 0 then
+		if key and not ejBusy then bossUI.ejFloors[key] = false end
+		return nil
+	end
+	if omFloors then out.omToFloor = omToFloor end
+	if key then bossUI.ejFloors[key] = out end
+	return out
+end
+
 local function FloorsOf(inst)
 	local drawn, mini = ns.MapDungeonDrawn, ns.MapDungeonMinimap
 	local m = mini and inst[1] ~= 0 and mini[inst[1]]
 	if m and mod.db.dungeonMinimap then return m, "minimap" end
+	local j = ClientJournalFloors(inst)
+	if j then return j, "journal" end
 	local b = ns.MapDungeonMaps and ns.MapDungeonMaps[inst[1]]
 	if b then return b, "blizzard" end
 	local d = drawn and (drawn[inst[1]] or inst[1] == 0 and drawn[inst[2]] or nil)
@@ -309,10 +411,10 @@ local function ShowFloor(i, quiet)
 end
 
 -- out: back to the world, at once
-local function CloseView()
+local function CloseView(quiet)
 	if not view or not view:IsShown() or view.leaving then return end
 	if view.list then view.list:Hide() end
-	Sound("IG_MAINMENU_OPTION_CHECKBOX_OFF")
+	if not quiet then Sound("IG_MAINMENU_OPTION_CHECKBOX_OFF") end
 	view:Hide()
 	RefreshCard()
 	-- (opened as the map opened inside the dungeon: under it is the game's map of the instance, not the
@@ -360,7 +462,7 @@ local function BuildView()
 	view:SetClipsChildren(true)
 	-- (the gamepad's cursor presses its tabs and buttons, and A on it isn't the map's under it: Gamepad.lua)
 	mod.padRoots[#mod.padRoots + 1] = view
-	if not PadView() then tinsert(UISpecialFrames, "DavesMapDungeonView") end   -- (the Gamepad UI reads that list)
+	if not PadView() then ns.CloseOnEscape("DavesMapDungeonView") end   -- (kept off UISpecialFrames to avoid taint)
 	local bg = view:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
 	bg:SetColorTexture(0.05, 0.04, 0.03, 0.96)
@@ -707,6 +809,7 @@ local function BuildView()
 				local f = _G[name]
 				if f and f ~= self and type(f) == "table" and f.IsShown and f:IsShown() then return end
 			end
+			if ns.EscapeFrameShown(self) then return end
 			self:SetPropagateKeyboardInput(false)
 			passing = false
 			CloseView()
@@ -1123,12 +1226,15 @@ function mod.PlaceDungeonTabs()
 end
 
 -- a dungeon's map in the view: its wing's first floor, else its first; grown out of `pin` (the entrance)
-local function OpenView(inst, pin)
+local function OpenView(inst, pin, quiet)
 	local t0 = debugprofilestop and debugprofilestop()
 	-- (none in the client, WoW Forever's own dungeons: a blank page, its side panel as any other's)
 	local floors, source = FloorsOf(inst)
 	if not floors or #floors == 0 then floors = BLANK end
 	if not view then BuildView() end
+	if view:IsShown() and view.inst and view.inst ~= inst and addonNs and addonNs.HideBossModelPreview then
+		addonNs.HideBossModelPreview()
+	end
 	portalCard = nil
 	view.inst, view.floors, view.source = inst, floors, source
 	local first = 1
@@ -1157,7 +1263,7 @@ local function OpenView(inst, pin)
 	Dock()
 	view.floor = nil
 	ShowFloor(first, true)
-	Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+	if not quiet then Sound("IG_MAINMENU_OPTION_CHECKBOX_ON") end
 	if (mod.db.dungeonHints or 0) < HINTS then
 		mod.db.dungeonHints = (mod.db.dungeonHints or 0) + 1
 		local hint = L["|cffffd100Right-click|r or |cffffd100Esc|r to go back to the world map"]
@@ -1221,26 +1327,32 @@ local function OpenJournal(inst, quests)
 	return (pcall(open, key))
 end
 
-local function Open(inst, pin)
+local function Open(inst, pin, quiet)
 	if chooser then chooser:Hide() end
 	if mod.db.entranceClick == "journal" and OpenJournal(inst) then return end
-	local id = MapsOn() and not PadView() and DungeonMap(inst)
-	if id then
-		if PadWaits() or InCombatLockdown() then return end   -- (daves_map: SetMapID blocked in combat)
-		local u, v, zoom = mod.ViewNow()
-		returnTo = u and { u, v, zoom, maps = MapsOf(id) } or nil
-		S.OpenMap(id)
-		return
+	if MapsOn() then
+		-- (daves_map: prefer Dave's Map's dungeon view whenever live Dungeon Journal or OpenMap floor art
+		-- is available so boss portraits, 3D model preview, and the Dungeon tab toggle always work seamlessly.)
+		local floors = FloorsOf(inst)
+		if floors and #floors > 0 and OpenView(inst, pin, quiet) then return end
+		local id = not PadView() and DungeonMap(inst)
+		if id then
+			if PadWaits() or InCombatLockdown() then return end   -- (daves_map: SetMapID blocked in combat)
+			local u, v, zoom = mod.ViewNow()
+			returnTo = u and { u, v, zoom, maps = MapsOf(id) } or nil
+			S.OpenMap(id)
+			return
+		end
+		if OpenView(inst, pin, quiet) then return end
 	end
-	if MapsOn() and OpenView(inst, pin) then return end
 	-- no map of it at all (WoW Forever's own dungeons), or dungeon maps turned off: its card over
 	-- the world map, and down into its entrance (Close.lua), or just closer in
 	portalCard = { inst }
 	RefreshCard()
 	local cave, u0, v0, u1, v1
-	if S.CaveAt and pin.cont then cave, u0, v0, u1, v1 = S.CaveAt(pin.cont, pin.x, pin.y) end
+	if S.CaveAt and pin and pin.cont then cave, u0, v0, u1, v1 = S.CaveAt(pin.cont, pin.x, pin.y) end
 	if cave and S.GlideToRect then S.GlideToRect(u0, v0, u1, v1, 1.1)
-	elseif S.GlideToWorld then
+	elseif pin and pin.u and pin.v and S.GlideToWorld then
 		local _, _, zoom = mod.ViewNow()
 		S.GlideToWorld(pin.u, pin.v, math.max(zoom or 1, 12))
 	end
@@ -1289,7 +1401,7 @@ end
 function mod.PadDungeonHost(worldMap)
 	if not map then map, sc = worldMap, worldMap.ScrollContainer end
 end
-function mod.CloseDungeonView() CloseView() end
+function mod.CloseDungeonView(quiet) CloseView(quiet) end
 
 -- Options' and the menu's Dungeon maps: off, a dungeon's map that's up goes back to the world map
 function mod.SetDungeonMaps(on)
@@ -1353,7 +1465,7 @@ local function Chooser()
 	chooser:EnableMouse(true)
 	chooser:SetClampedToScreen(true)
 	chooser.pad = { Look:Dropdown(chooser) }      -- (the game's own dropdowns' look)
-	if not PadView() then tinsert(UISpecialFrames, "DavesMapDungeonChooser") end   -- (the Gamepad UI reads that list)
+	if not PadView() then ns.CloseOnEscape("DavesMapDungeonChooser") end   -- (kept off UISpecialFrames to avoid taint)
 	chooser.rows = {}
 	chooser:SetScript("OnShow", function(self) self:RegisterEvent("GLOBAL_MOUSE_DOWN") end)
 	chooser:SetScript("OnHide", function(self) self:UnregisterEvent("GLOBAL_MOUSE_DOWN") end)
@@ -2075,7 +2187,96 @@ function bossUI.Spots(entry)
 	return nil
 end
 
--- Pure read-only lookup of a boss/rare entry (user-placed position overrides shipped coords while preserving rare/note metadata).
+-- Live Dungeon Journal boss coordinates (C_EncounterJournal.GetEncountersOnMap) keyed by normalized boss name,
+-- aligned directly to the floor maps returned by ClientJournalFloors.
+function bossUI.JournalBossData(inst)
+	if not (inst and C_EncounterJournal and C_EncounterJournal.GetEncountersOnMap and EJ_GetEncounterInfo) then
+		return nil
+	end
+	bossUI.ejBosses = bossUI.ejBosses or {}
+	local key = bossUI.CacheKey(inst)
+	if key and bossUI.ejBosses[key] ~= nil then
+		return bossUI.ejBosses[key] or nil
+	end
+	local floors, src = FloorsOf(inst)
+	if src ~= "journal" or not floors then
+		-- Do not cache false when journal floors are transiently unavailable (e.g. EncounterJournal open or minimap mode).
+		return nil
+	end
+	local byNorm, order, orderSeen = {}, {}, {}
+	for flIdx, f in ipairs(floors) do
+		if f and f.uiMapID then
+			local ok, list = pcall(C_EncounterJournal.GetEncountersOnMap, f.uiMapID)
+			if ok and type(list) == "table" then
+				for _, enc in ipairs(list) do
+					local encID = Safe.Value(enc.encounterID)
+					local mx, my = Safe.Value(enc.mapX), Safe.Value(enc.mapY)
+					if encID and Safe.Finite(mx, my) and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then
+						local okN, eName = pcall(EJ_GetEncounterInfo, encID)
+						eName = okN and Safe.Value(eName) or nil
+						if type(eName) == "string" and eName ~= "" then
+							local nk = bossUI.NormName(eName)
+							if nk ~= "" then
+								local rec = byNorm[nk]
+								if not rec then
+									rec = { spots = {}, name = eName, encounterID = encID }
+									byNorm[nk] = rec
+								end
+								local dup = false
+								for _, sp in ipairs(rec.spots) do
+									if sp[1] == flIdx and math.abs(sp[2] - mx) < 0.005 and math.abs(sp[3] - my) < 0.005 then
+										dup = true
+										break
+									end
+								end
+								if not dup then
+									rec.spots[#rec.spots + 1] = { flIdx, mx, my }
+								end
+								if not orderSeen[nk] then
+									orderSeen[nk] = true
+									order[#order + 1] = eName
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	local result = (#order > 0) and { byNorm = byNorm, order = order } or false
+	if key then bossUI.ejBosses[key] = result end
+	return result or nil
+end
+
+-- Remaps a shipped OpenMap boss/rare entry onto ClientJournalFloors's floor indices so rares & fallback bosses
+-- always land on the matching journal floor when floor ordering/count differs from Data/DungeonMaps.lua.
+function bossUI.RemapShippedForJournal(inst, name, shipped)
+	if not (inst and shipped) then return nil end
+	local floors, src = FloorsOf(inst)
+	if src ~= "journal" or not floors then return shipped end
+	local omMap = floors.omToFloor
+	local nFloors = #floors
+	local rawSpots = bossUI.Spots(shipped)
+	if not rawSpots then return nil end
+	bossUI.ejRemap = bossUI.ejRemap or {}
+	local key = (bossUI.CacheKey(inst) or "") .. "|" .. (name or "")
+	local cached = bossUI.ejRemap[key]
+	if cached ~= nil then return cached or nil end
+	local mapped = {}
+	for _, sp in ipairs(rawSpots) do
+		local fl = sp[1]
+		local targetFl = omMap and omMap[fl] or ((not omMap and fl and fl >= 1 and fl <= nFloors) and fl or nil)
+		if targetFl then
+			mapped[#mapped + 1] = { targetFl, sp[2], sp[3] }
+		end
+	end
+	local out = (#mapped > 0) and { spots = mapped, rare = shipped.rare, note = shipped.note } or false
+	bossUI.ejRemap[key] = out
+	return out or nil
+end
+
+-- Pure read-only lookup of a boss/rare entry (user-placed position overrides live Dungeon Journal and shipped coords
+-- while preserving rare/note metadata).
 function bossUI.ReadEntry(inst, name, src)
 	if not (inst and name) then return nil, false, false, nil end
 	local key = bossUI.InstKeyFor(inst, src)
@@ -2088,6 +2289,20 @@ function bossUI.ReadEntry(inst, name, src)
 	if mine then
 		return mine, true, bossUI.IsRare(mine) or bossUI.IsRare(shipped), mine.note or (shipped and shipped.note)
 	end
+	if src == "journal" then
+		local ejData = bossUI.JournalBossData(inst)
+		local ejEntry = ejData and ejData.byNorm[bossUI.NormName(name)]
+		if ejEntry then
+			return ejEntry, false, bossUI.IsRare(shipped), shipped and shipped.note
+		end
+		if shipped then
+			local remapped = bossUI.RemapShippedForJournal(inst, name, shipped)
+			if remapped then
+				return remapped, false, bossUI.IsRare(shipped), shipped.note
+			end
+		end
+		return nil, false, bossUI.IsRare(shipped), shipped and shipped.note
+	end
 	if shipped then
 		return shipped, false, bossUI.IsRare(shipped), shipped.note
 	end
@@ -2097,7 +2312,7 @@ end
 -- Pure ordered boss & rare list: guaranteed bosses in encounter order first (numbered 1..N),
 -- followed by rare spawns (unnumbered, badged with R / R1..Rn).
 function bossUI.BossNamesFor(inst, src)
-	local regular, rares, seen = {}, {}, {}
+	local regular, rares, seen, seenNorm = {}, {}, {}, {}
 	local key = bossUI.InstKeyFor(inst, src)
 	local shipped = key and ns.MapDungeonBosses and ns.MapDungeonBosses[key]
 	local placedTbl = mod.db and mod.db.bossPlaced
@@ -2107,16 +2322,27 @@ function bossUI.BossNamesFor(inst, src)
 		return bossUI.IsRare(e) or (shipped and bossUI.IsRare(shipped[n]))
 	end
 	local function Push(n)
-		if seen[n] then return end
+		local nk = bossUI.NormName(n)
+		if seen[n] or (nk ~= "" and seenNorm[nk]) then return end
 		seen[n] = true
+		if nk ~= "" then seenNorm[nk] = true end
 		if IsRareName(n) then rares[#rares + 1] = n else regular[#regular + 1] = n end
 	end
 	for _, n in ipairs((Places().bosses or {})[inst[1]] or {}) do
 		Push(n)
 	end
+	if src == "journal" then
+		local ejData = bossUI.JournalBossData(inst)
+		for _, n in ipairs(ejData and ejData.order or {}) do
+			Push(n)
+		end
+	end
 	for _, tbl in ipairs({ shipped, mine }) do
 		local extra = {}
-		for n in pairs(tbl or {}) do if not seen[n] then extra[#extra + 1] = n end end
+		for n in pairs(tbl or {}) do
+			local nk = bossUI.NormName(n)
+			if not seen[n] and not (nk ~= "" and seenNorm[nk]) then extra[#extra + 1] = n end
+		end
 		table.sort(extra)
 		for _, n in ipairs(extra) do Push(n) end
 	end
@@ -2162,16 +2388,25 @@ function bossUI.OtherFloorsText(spots, curFloor)
 	return #list > 0 and table.concat(list, ", ") or nil
 end
 
-function bossUI.StylePin(pin, isRare)
+function bossUI.StylePin(pin, isRare, inst, name)
 	pin.icon:SetDesaturated(false)
 	pin.icon:SetTexCoord(0, 1, 0, 1)
+	local mode = "fallback"
+	if inst and name and pin.port and addonNs and addonNs.PaintBossPortrait then
+		mode = addonNs.PaintBossPortrait(pin.port, inst[1], inst[2], name, isRare, true, true)
+	end
+	pin.hasPortrait = (mode == "portrait" or mode == "icon")
+	if pin.port then pin.port:SetShown(pin.hasPortrait) end
+	pin.icon:SetShown(not pin.hasPortrait)
 	if isRare then
-		if Atlas(pin.icon, "VignetteKillElite") or Atlas(pin.icon, "VignetteKill") then
-			pin.icon:SetVertexColor(0.86, 0.96, 1, 1)
-		else
-			pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
-			pin.icon:SetDesaturated(true)
-			pin.icon:SetVertexColor(0.58, 0.92, 1, 1)
+		if not pin.hasPortrait then
+			if Atlas(pin.icon, "VignetteKillElite") or Atlas(pin.icon, "VignetteKill") then
+				pin.icon:SetVertexColor(0.86, 0.96, 1, 1)
+			else
+				pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+				pin.icon:SetDesaturated(true)
+				pin.icon:SetVertexColor(0.58, 0.92, 1, 1)
+			end
 		end
 		pin.hlRing:SetVertexColor(0.38, 0.88, 1, 0.92)
 		pin.rim:SetVertexColor(0.36, 0.84, 1, 0.95)
@@ -2180,11 +2415,13 @@ function bossUI.StylePin(pin, isRare)
 		pin.tag:SetBackdropColor(0.03, 0.07, 0.11, 0.90)
 		pin.tag:SetBackdropBorderColor(0.36, 0.80, 0.98, 0.88)
 	else
-		if Atlas(pin.icon, "DungeonSkull") then
-			pin.icon:SetVertexColor(1, 1, 1, 1)
-		else
-			pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
-			pin.icon:SetVertexColor(1, 0.92, 0.72, 1)
+		if not pin.hasPortrait then
+			if Atlas(pin.icon, "DungeonSkull") then
+				pin.icon:SetVertexColor(1, 1, 1, 1)
+			else
+				pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+				pin.icon:SetVertexColor(1, 0.92, 0.72, 1)
+			end
 		end
 		pin.hlRing:SetVertexColor(1, 0.82, 0.22, 0.90)
 		pin.rim:SetVertexColor(0.88, 0.68, 0.22, 0.88)
@@ -2259,7 +2496,7 @@ local function PinTip(pin)
 	end
 	if pin.mine then GameTooltip:AddLine(L["Placed by you"], 0.6, 0.6, 0.6) end
 	if addonNs and addonNs.RevealDungeonBoss then
-		GameTooltip:AddLine("Click: view drop table in Dungeon tab", 0.5, 0.85, 1)
+		GameTooltip:AddLine("Click: highlight boss & drop table", 0.5, 0.85, 1)
 	end
 	if NeedRoll() then GameTooltip:AddLine(L["Click to see loot in NeedRoll"], 0.6, 0.6, 0.6) end
 	GameTooltip:Show()
@@ -2286,6 +2523,14 @@ local function MakePin(i)
 	pin.ring:SetSize(PIN_SIZE + 6, PIN_SIZE + 6)
 	pin.ring:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
 	pin.ring:SetVertexColor(0.04, 0.03, 0.02, 0.90)
+	pin.port = pin:CreateTexture(nil, "ARTWORK")
+	pin.port:SetPoint("CENTER")
+	pin.port:SetSize(PIN_SIZE + 3, PIN_SIZE + 3)
+	local pMask = pin:CreateMaskTexture()
+	pMask:SetTexture(addonNs and addonNs.BossPortraitMaskFile and addonNs.BossPortraitMaskFile() or "Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+	pMask:SetAllPoints(pin.port)
+	pin.port:AddMaskTexture(pMask)
+	pin.port:Hide()
 	pin.icon = pin:CreateTexture(nil, "ARTWORK")
 	pin.icon:SetPoint("CENTER")
 	pin.icon:SetSize(PIN_SIZE, PIN_SIZE)
@@ -2352,7 +2597,7 @@ PlacePins = function(pw, ph)
 						pin.isRare, pin.note = isRare, note
 						pin.spotIdx, pin.spotTotal, pin.otherFloors = sIdx, spotTotal, otherFloors
 						pin.px, pin.py = sp[2], sp[3]
-						bossUI.StylePin(pin, isRare)
+						bossUI.StylePin(pin, isRare, inst, name)
 						if isRare then
 							pin.num:SetText(spotTotal > 1 and ("R" .. sIdx) or "R")
 						elseif bNum then
@@ -2449,7 +2694,12 @@ function bossUI.RefreshHighlight()
 			local lit = active ~= nil and pin.name == active
 			pin.hlRing:SetShown(lit)
 			pin.tag:SetShown(not placing)
-			pin.icon:SetSize(lit and (PIN_SIZE + 5) or PIN_SIZE, lit and (PIN_SIZE + 5) or PIN_SIZE)
+			if pin.hasPortrait and pin.port then
+				local baseSz = PIN_SIZE + 3
+				pin.port:SetSize(lit and (baseSz + 5) or baseSz, lit and (baseSz + 5) or baseSz)
+			else
+				pin.icon:SetSize(lit and (PIN_SIZE + 5) or PIN_SIZE, lit and (PIN_SIZE + 5) or PIN_SIZE)
+			end
 			pin.ring:SetSize(lit and (PIN_SIZE + 11) or (PIN_SIZE + 6), lit and (PIN_SIZE + 11) or (PIN_SIZE + 6))
 			pin.rim:SetSize(lit and (PIN_SIZE + 15) or (PIN_SIZE + 10), lit and (PIN_SIZE + 15) or (PIN_SIZE + 10))
 			if pin.isRare then
@@ -2616,7 +2866,7 @@ function bossUI.ShowRowTip(self)
 		GameTooltip:AddLine("No floor pin position recorded yet", 0.7, 0.7, 0.7)
 	end
 	if addonNs and addonNs.RevealDungeonBoss then
-		GameTooltip:AddLine("Click: view drop table in Dungeon tab", 0.5, 0.85, 1)
+		GameTooltip:AddLine("Click: highlight boss & drop table", 0.5, 0.85, 1)
 	end
 	if NeedRoll() then
 		GameTooltip:AddLine((self.bossFloor and not self.onThisFloor) and "Shift-click: loot in NeedRoll" or "Click: loot in NeedRoll", 0.6, 0.6, 0.6)
@@ -2830,26 +3080,39 @@ function mod.FocusDungeonBoss(bossName)
 	return true
 end
 
--- Pure side-effect-free lookup of a dungeon instance (and optional entrance pin) by instID or name.
+-- Pure side-effect-free lookup of a dungeon instance (and optional entrance pin) by exact wing name first, then instID, then normalized name.
 function bossUI.FindInst(instID, dungName)
-	local function ExactMatch(cand)
-		if instID and instID ~= 0 and cand[1] == instID then return true end
-		if dungName and Plain(cand[2]) == Plain(dungName) then return true end
-		return false
-	end
-	for _, pin in ipairs(entrancePins) do
-		for _, cand in ipairs(pin.instances or {}) do
-			if ExactMatch(cand) then return cand, pin end
-		end
-	end
 	local places = Places()
-	for _, g in ipairs(places.instances or {}) do
-		for _, cand in ipairs(g[4] or {}) do
-			if ExactMatch(cand) then return cand, nil end
+	if dungName and dungName ~= "" then
+		local wantPlain = Plain(dungName)
+		for _, pin in ipairs(entrancePins) do
+			for _, cand in ipairs(pin.instances or {}) do
+				if Plain(cand[2]) == wantPlain then return cand, pin end
+			end
+		end
+		for _, g in ipairs(places.instances or {}) do
+			for _, cand in ipairs(g[4] or {}) do
+				if Plain(cand[2]) == wantPlain then return cand, nil end
+			end
+		end
+		for _, cand in ipairs(places.unplaced or {}) do
+			if Plain(cand[2]) == wantPlain then return cand, nil end
 		end
 	end
-	for _, cand in ipairs(places.unplaced or {}) do
-		if ExactMatch(cand) then return cand, nil end
+	if instID and instID ~= 0 then
+		for _, pin in ipairs(entrancePins) do
+			for _, cand in ipairs(pin.instances or {}) do
+				if cand[1] == instID then return cand, pin end
+			end
+		end
+		for _, g in ipairs(places.instances or {}) do
+			for _, cand in ipairs(g[4] or {}) do
+				if cand[1] == instID then return cand, nil end
+			end
+		end
+		for _, cand in ipairs(places.unplaced or {}) do
+			if cand[1] == instID then return cand, nil end
+		end
 	end
 	if dungName then
 		local want = Plain(dungName):gsub("[^%w]+", "")
@@ -2871,8 +3134,40 @@ function bossUI.FindInst(instID, dungName)
 				end
 			end
 		end
+		-- Synthesize a lightweight instance descriptor for any live Dungeon Journal instance not yet in Places.lua.
+		local virt = { instID or 0, dungName }
+		if ClientJournalFloors(virt) then
+			return virt, nil
+		end
 	end
 	return nil, nil
+end
+
+-- Pure query: whether a dungeon has a floor map to show in Dave's Map's dungeon view (live Dungeon Journal or OpenMap).
+function mod.HasDungeonMap(instID, dungName)
+	if not MapsOn() then return false end
+	local inst = bossUI.FindInst(instID, dungName)
+	if not inst then return false end
+	local floors = FloorsOf(inst)
+	return (floors ~= nil and #floors > 0) or (not PadView() and DungeonMap(inst) ~= nil)
+end
+
+-- Direct wing-aware dungeon view opener for the Dungeon tab (no multi-wing popup; never opens an empty BLANK parchment page).
+function mod.OpenDungeonView(instID, dungName, quiet)
+	if not MapsOn() then return false end
+	local inst, pin = bossUI.FindInst(instID, dungName)
+	if not inst then return false end
+	local floors = FloorsOf(inst)
+	local hasFloors = floors ~= nil and #floors > 0
+	if not hasFloors and (PadView() or not DungeonMap(inst)) then return false end
+	if view and view:IsShown() and view.inst then
+		local same = (inst[1] ~= 0 and view.inst[1] == inst[1] and Plain(view.inst[2]) == Plain(inst[2]))
+			or (inst[1] == 0 and Plain(view.inst[2]) == Plain(inst[2]))
+		if same then return true end
+	end
+	GameTooltip:Hide()
+	Open(inst, pin, quiet)
+	return (view and view:IsShown()) == true
 end
 
 -- Direct multi-wing-safe boss opener: opens the dungeon's floor map without popping a wing chooser, then focuses `bossName`.
@@ -2910,7 +3205,9 @@ function mod.DungeonBossFloor(instID, dungName, bossName)
 	local entry, _, isRare, note = bossUI.ReadEntry(inst, bossName, src)
 	local spots = bossUI.Spots(entry)
 	local spotCount = spots and #spots or 0
-	return spots and spots[1][1] or nil, nFloors, isRare, spotCount, note
+	local firstFloor = spots and spots[1] and spots[1][1] or nil
+	if firstFloor and nFloors > 0 and firstFloor > nFloors then firstFloor = nil end
+	return firstFloor, nFloors, isRare, spotCount, note
 end
 
 -- the placer's bar, over the picture's top: the boss to place, Skip, Undo, Done
@@ -3062,10 +3359,11 @@ function mod:Entrance(name)
 		ns:Print(L["Stand in the portal and say which: /openmap entrance Dire Maul - East (the name as OpenMap lists it)."])
 		return
 	end
-	local mapID = C_Map.GetBestMapForUnit and Safe.Call(C_Map.GetBestMapForUnit, "player")
-	local pos = mapID and C_Map.GetPlayerMapPosition(mapID, "player")
-	local x, y = Safe.XY(pos)
-	local ok, cont, world = pcall(C_Map.GetWorldPosFromMapPos, mapID, pos)
+	local mapID, x, y, pos = Safe.PlayerPos()
+	local ok, cont, world
+	if pos then
+		ok, cont, world = pcall(C_Map.GetWorldPosFromMapPos, mapID, pos)
+	end
 	local wx, wy = Safe.XY(world)
 	if not (x and ok and wx and S.Rect(mapID)) then
 		ns:Print(L["Where you are isn't on the world map here."])
@@ -3149,19 +3447,142 @@ function mod.OpenInstanceNear(title, u, v, anchor)
 	return true
 end
 
+-- Multi-wing instance tracking (OpenMap v0.8.15): distinguishes Dire Maul, Scarlet Monastery,
+-- and Blackrock Spire wings by LFG ID, outdoor portal coordinates, or subzone text.
+local wingState = {
+	lfg = {
+		[189] = {},
+		[229] = { [31] = "Lower Blackrock Spire", [43] = "Upper Blackrock Spire" },
+		[429] = { [33] = "Dire Maul - East", [35] = "Dire Maul - West", [37] = "Dire Maul - North" },
+	},
+	portals = {
+		[0] = { instanceID = 189, radius = 10,
+			{ 2924.38, -798.429, "Scarlet Monastery - Graveyard" },
+			{ 2925.18, -820.545, "Scarlet Monastery - Cathedral" },
+			{ 2877.98, -839.267, "Scarlet Monastery - Armory" },
+			{ 2859.73, -824.91, "Scarlet Monastery - Library" },
+		},
+		[1] = { instanceID = 429, radius = 35,
+			{ -3730.48, 933.975, "Dire Maul - East" },
+			{ -3981.58, 771.193, "Dire Maul - East" },
+			{ -4028.21, 123.966, "Dire Maul - East" },
+			{ -3837.79, 1250.23, "Dire Maul - West" },
+			{ -3741.96, 1249.18, "Dire Maul - West" },
+			{ -3520.65, 1068.72, "Dire Maul - North" },
+		},
+	},
+	names = {},
+}
+
+function wingState.Saved()
+	return (mod.char and mod.char.dungeonWing) or wingState.confirmed
+end
+
+function wingState.InstanceIDs()
+	if not Safe.Call(IsInInstance) then return end
+	local _, _, _, _, _, _, _, instID, _, lfgID = GetInstanceInfo()
+	instID = Safe.Value(instID)
+	if instID and instID ~= 0 then return instID, Safe.Value(lfgID) end
+end
+
+function mod.SampleDungeonPortal()
+	wingState.pending = nil
+	if Safe.Call(IsInInstance) ~= false then return end
+	local ok, x, y, _, worldID = pcall(UnitPosition, "player")
+	if not ok or not Safe.Finite(x, y, worldID) or (x == 0 and y == 0) then return end
+	local portals = wingState.portals[worldID]
+	if not portals then return end
+	local radiusSq = portals.radius ^ 2
+	for _, portal in ipairs(portals) do
+		if (x - portal[1]) ^ 2 + (y - portal[2]) ^ 2 <= radiusSq then
+			wingState.pending = { instanceID = portals.instanceID, wing = portal[3] }
+			return
+		end
+	end
+end
+
+function wingState.WingHere(instID, lfgID, portalWing)
+	local lfgs = ns.Client == "Forever" and wingState.lfg[instID]
+	if not lfgs then return end
+	local wing = lfgs[lfgID]
+	if not wing then
+		local names = wingState.names[instID]
+		if not names then
+			names = {}
+			for _, floor in ipairs((ns.MapDungeonMaps or {})[instID] or {}) do
+				local name = floor.wing or (instID == 189 and floor.name and ("Scarlet Monastery - " .. floor.name))
+				if name then
+					names[Plain(name)] = name
+					if floor.name then names[Plain(floor.name)] = name end
+				end
+			end
+			for id, name in pairs(lfgs) do
+				local info = C_LFGInfo and Safe.Call(C_LFGInfo.GetDungeonInfo, id)
+				local localized = info and Safe.Value(info.name)
+				if localized and localized ~= "" then names[Plain(localized)] = name end
+			end
+			wingState.names[instID] = names
+		end
+		wing = names[Plain(Safe.Call(GetSubZoneText))] or names[Plain(Safe.Call(GetMinimapZoneText))]
+			or names[Plain(Safe.Call(GetZoneText))]
+	end
+	wing = wing or portalWing
+	local saved = wingState.Saved()
+	if wing then
+		if type(saved) ~= "table" or saved[1] ~= instID or saved[2] ~= wing then
+			saved = { instID, wing }
+		end
+		wingState.confirmed = saved
+		if mod.char then mod.char.dungeonWing = saved end
+	end
+	if type(saved) == "table" and saved[1] == instID then return saved[2], saved end
+end
+
+function wingState.ConfirmPortal(event, instID, initialLogin, reloading)
+	local portal = wingState.pending
+	if not portal then return end
+	if event == "PLAYER_ENTERING_WORLD" then
+		if initialLogin or reloading then wingState.pending = nil return end
+		portal.entered = true
+	elseif event == "LOADING_SCREEN_DISABLED" then
+		portal.closedAt = GetTime()
+	else
+		return
+	end
+	if not portal.entered then return end
+	local matches = instID == portal.instanceID and (not portal.closedAt or GetTime() - portal.closedAt <= 2)
+	if matches or portal.closedAt then wingState.pending = nil end
+	if matches then return portal.wing end
+end
+
+function mod.NoteDungeonWing(event, initialLogin, reloading)
+	if ns.Client ~= "Forever" then return end
+	if event == "PLAYER_ENTERING_WORLD" then wingState.confirmed = nil end
+	local instID, lfgID = wingState.InstanceIDs()
+	local portalWing = wingState.ConfirmPortal(event, instID, initialLogin, reloading)
+	if not instID then return end
+	wingState.WingHere(instID, lfgID, portalWing)
+end
+
 -- the dungeon you're in, as Places.lua has it (nil: not in one, or one it doesn't list); one with no
 -- entrance yet (unplaced) too. (WoW Forever's own the tables had no mapID for were never found: The
 -- Drowned City's map didn't open inside it; they have their instance's mapID now, #149)
 local function InstanceHere()
-	if not IsInInstance or not IsInInstance() then return end
-	local instID = Safe.Value(select(8, GetInstanceInfo()))
-	if not instID or instID == 0 then return end   -- (0: no instance, never one of the name-keyed)
+	local instID, lfgID = wingState.InstanceIDs()
+	if not instID then return end
+	local wing, record = wingState.WingHere(instID, lfgID)
 	local places = Places()
+	local first
 	for _, g in ipairs(places.instances or {}) do
 		for _, inst in ipairs(g[4]) do
-			if inst[1] == instID then return inst end
+			if inst[1] == instID then
+				if not wing then return inst end
+				if inst[2] == wing then return inst, record end
+				first = first or inst
+			end
 		end
 	end
+	if first then return first end
 	for _, inst in ipairs(places.unplaced or {}) do
 		if inst[1] == instID then return inst end
 	end
@@ -3171,15 +3592,19 @@ function mod.HasCurrentInstanceMap()
 	return MapsOn() and InstanceHere() ~= nil
 end
 
-function mod.OpenCurrentInstance()
+function mod.OpenCurrentInstance(quiet)
 	local inst = InstanceHere()
 	if not inst or not MapsOn() then return false end
-	if view and view:IsShown() and view.inst and view.inst[1] == inst[1] then
+	if view and view:IsShown() and view.inst and view.inst[1] == inst[1] and Plain(view.inst[2]) == Plain(inst[2]) then
 		return true
+	end
+	local floors = FloorsOf(inst)
+	if floors and #floors > 0 then
+		return OpenView(inst, nil, quiet) and true or false
 	end
 	local id = DungeonMap(inst)
 	if not id then
-		return OpenView(inst, nil) and true or false
+		return OpenView(inst, nil, quiet) and true or false
 	elseif not InCombatLockdown() then
 		S.OpenMap(id)
 		return true
@@ -3261,7 +3686,7 @@ end
 function mod.HoldDungeonHere()
 	local files = {}
 	local inst = mod.db.keepWarm ~= false and MapsOn() and InstanceHere()
-	local floors = inst and not DungeonMap(inst) and FloorsOf(inst)
+	local floors = inst and FloorsOf(inst)
 	for _, f in ipairs(floors or {}) do
 		for _, file in ipairs(f.tiles or {}) do files[#files + 1] = file end
 	end
@@ -3354,14 +3779,20 @@ function mod:SetupDungeons(worldMap)
 			-- (Dungeon Journal shows its own map of the dungeon you're in, its bosses on it: OpenMap's isn't put
 			-- over it as the map opens there, #302. An entrance clicked on the world map still opens OpenMap's)
 			if JournalName(inst) or NeedRoll() then return end   -- (and NeedRoll's, its own map in dungeons: #267)
-			local id = DungeonMap(inst)
-			if not id then OpenView(inst, nil) elseif map:GetMapID() ~= id and not InCombatLockdown() then S.OpenMap(id) end
+			local floors = FloorsOf(inst)
+			if floors and #floors > 0 then
+				OpenView(inst, nil)
+			else
+				local id = DungeonMap(inst)
+				if not id then OpenView(inst, nil) elseif map:GetMapID() ~= id and not InCombatLockdown() then S.OpenMap(id) end
+			end
 		end)
 	end)
 	map:HookScript("OnHide", function()
 		hiddenAt, hiddenWith = GetTime(), view and view:IsShown() and { view.inst, view.fromU, view.fromV, view.floor } or nil
 		returnTo, shownMap, lastMap, portalCard = nil, nil, nil, nil
 		bossUI.hoverBoss, bossUI.focusBoss = nil, nil
+		if addonNs and addonNs.HideBossModelPreview then addonNs.HideBossModelPreview() end
 		if chooser then chooser:Hide() end
 		if view then
 			if view.sideTabs then view.sideTabs:Hide() end

@@ -71,6 +71,13 @@ local function Tint(tone)
 	return PAPER[1] + (r - PAPER[1]) * TONE_SHARE, PAPER[2] + (g - PAPER[2]) * TONE_SHARE, PAPER[3] + (b - PAPER[3]) * TONE_SHARE
 end
 
+-- a battleground's minimap tiles look as the world's do (Battlegrounds.lua): the parchment's warmth, no
+-- zone's colour (their maps have no tone)
+function S.MiniTileLook(tex)
+	tex:SetDesaturation(MINI_DESAT)
+	tex:SetVertexColor(Tint(DEFAULT_TONE))
+end
+
 local function TileTone(u, v)
 	local chain = S.ChainAt(u, v)
 	return Tint(ns.MapTones and ns.MapTones[chain[#chain]] or DEFAULT_TONE)
@@ -128,6 +135,7 @@ end
 --------------------------------------------------------------------------------
 
 local tiles, pool = {}, {}      -- cont * 4096 + index -> { texture }
+local fresh = {}                -- { texture, when it was set }: set lately, not yet loaded (or given up on)
 local TileKey = function(cont, tx, ty) return cont * 4096 + tx * 64 + ty end   -- (a number: no string a tile a frame)
 local wantedTiles, wantedGap = {}, {}   -- (reused each update)
 
@@ -151,6 +159,7 @@ end
 
 local function DropTile(key)
 	local t = tiles[key]
+	t.omGone = nil
 	for _, tex in ipairs(t) do tex:Hide(); S.UnplaceWorld(tex) end
 	tiles[key] = nil
 	pool[#pool + 1] = t
@@ -207,14 +216,38 @@ local function ShowLOD(layer, cont, level, per, keys, tx0, tx1, ty0, ty1, alpha)
 						t = LODPiece(layer, cont, -level)
 						t:SetTexture(LOD .. cont .. "_" .. per .. "_" .. col .. "_" .. row, nil, nil, "LINEAR")
 						lodPieces[key] = t
+						fresh[#fresh + 1] = { t, GetTime() }
 						S.PlaceWorld(t, math.min(u0, u1), math.min(v0, v1), math.max(u0, u1), math.max(v0, v1))
 						t:Show()
 					end
 				end
+				if t then t.omGone = nil end
 				if t and t.omA ~= alpha then t.omA = alpha t:SetAlpha(alpha) end
 			end
 		end
 	end
+end
+
+-- OpenMap v0.8.15: hold outgoing minimap detail briefly while incoming tiles load so parchment doesn't flash through.
+local HOLD, HOLD_MOST = 0.3, 1.2
+local function Loaded(tex) return not tex.IsObjectLoaded or tex:IsObjectLoaded() end
+local function Held(t, now, waiting)
+	if not t.omGone then t.omGone = now end
+	local age = now - t.omGone
+	return age < HOLD or (waiting and age < HOLD_MOST)
+end
+S.MinimapHeld = Held
+local againSoon = false
+local function LookAgain()
+	if againSoon then return end
+	againSoon = true
+	C_Timer.After(0.1, function()
+		againSoon = false
+		local a = S.closeView.args
+		if a and S.SetView and (not S.IsShownNow or S.IsShownNow()) and (not WorldMapFrame or WorldMapFrame:IsShown()) then
+			S.SetView(a[1], a[2], a[3], a[4], a[5], a[6])
+		end
+	end)
 end
 
 local function UpdateMinimap(layer, conts, u, v, hu, hv, mix)
@@ -262,12 +295,14 @@ local function UpdateMinimap(layer, conts, u, v, hu, hv, mix)
 							if not t then
 								t = Tile(layer, fid, cont)
 								tiles[key] = t
+								fresh[#fresh + 1] = { t[1], GetTime() }
 								t[1]:SetVertexColor(TileTone((u0 + u1) / 2, (v0 + v1) / 2))
 								for _, tex in ipairs(t) do
 									S.PlaceWorld(tex, math.min(u0, u1), math.min(v0, v1), math.max(u0, u1), math.max(v0, v1))
 									tex:Show()
 								end
 							end
+							t.omGone = nil
 							if t.omA ~= a3 then t.omA = a3 t[1]:SetAlpha(a3) end
 						end
 					end
@@ -275,16 +310,49 @@ local function UpdateMinimap(layer, conts, u, v, hu, hv, mix)
 			end
 		end
 	end
-	for key in pairs(tiles) do
-		if not wanted[key] then DropTile(key) end
+	local now = GetTime()
+	local waiting = false
+	for i = #fresh, 1, -1 do
+		local f = fresh[i]
+		if Loaded(f[1]) or now - f[2] >= HOLD_MOST then tremove(fresh, i) else waiting = true end
+	end
+	-- (daves_map: never hold stale close-up minimap tiles once zoomed out past minimap zoom (mix <= 0.01)
+	-- or when no replacement tiles/LOD pieces are active, and drop outgoing cross-tier tiles as soon as
+	-- incoming textures are loaded so an old 0.85-alpha square never lingers or double-darkens over LOD.)
+	local canHold = mix > 0.01 and (next(wanted) ~= nil or next(wantedLOD) ~= nil)
+	if not canHold then wipe(fresh); waiting = false end
+	local holdTiles = canHold and (next(wanted) ~= nil or waiting)
+	local holdLOD = canHold and (next(wantedLOD) ~= nil or waiting)
+	local held = false
+	for key, t in pairs(tiles) do
+		if not wanted[key] then
+			if holdTiles and Held(t, now, waiting) then
+				held = true
+				if (t.omA or 1) > mix then t.omA = mix; t[1]:SetAlpha(mix) end
+			else
+				DropTile(key)
+			end
+		end
 	end
 	for key, t in pairs(lodPieces) do
 		if not wantedLOD[key] then
-			t:Hide(); S.UnplaceWorld(t)
-			lodPieces[key] = nil
-			lodPool[#lodPool + 1] = t
+			if holdLOD and Held(t, now, waiting) then
+				held = true
+				if (t.omA or 1) > mix then t.omA = mix; t:SetAlpha(mix) end
+			else
+				t.omGone = nil
+				t:Hide(); S.UnplaceWorld(t)
+				lodPieces[key] = nil
+				lodPool[#lodPool + 1] = t
+			end
 		end
 	end
+	if layer then
+		local showLayer = mix > 0.01 or held
+		if layer:IsShown() ~= showLayer then layer:SetShown(showLayer) end
+	end
+	if held or waiting then LookAgain() end
+	if #fresh > 64 then wipe(fresh) end
 end
 
 --------------------------------------------------------------------------------
@@ -807,6 +875,8 @@ function S.SetView(u, v, hu, hv, zoom, steps)
 	local cv = S.closeView
 	local start = debugprofilestop and debugprofilestop()
 	cv.zoom, cv.time, cv.updates = zoom, GetTime(), (cv.updates or 0) + 1
+	cv.args = cv.args or {}
+	cv.args[1], cv.args[2], cv.args[3], cv.args[4], cv.args[5], cv.args[6] = u, v, hu, hv, zoom, steps
 	if S.Moved then S.Moved() end
 	local cont = Try("continent", ContinentAt, u, v)
 	Try("sea", S.SetSea, u, v, hu, hv)
@@ -869,5 +939,61 @@ function S.SetView(u, v, hu, hv, zoom, steps)
 		local ms = debugprofilestop() - start
 		cv.ms = (cv.ms or ms) * 0.9 + ms * 0.1
 		cv.worst = math.max(cv.worst or 0, ms)
+	end
+end
+
+-- (daves_map: clear held close-up minimap tiles, LOD/gap/city/grain/blur layers, and cave dim when
+-- the map hides or switches to a non-stitched map so reopening never flashes stale close-up art.)
+function S.ClearClose()
+	wipe(fresh)
+	for key in pairs(tiles) do DropTile(key) end
+	for key, t in pairs(lodPieces) do
+		t.omGone = nil
+		t:Hide(); S.UnplaceWorld(t)
+		lodPieces[key] = nil
+		lodPool[#lodPool + 1] = t
+	end
+	for key, tex in pairs(gapTiles) do
+		tex:Hide()
+		S.UnplaceWorld(tex)
+		gapTiles[key] = nil
+		local gpool = gapPools[tex.cont] or {}
+		gapPools[tex.cont] = gpool
+		gpool[#gpool + 1] = tex
+	end
+	if grain then
+		for _, g in ipairs(grain) do g.tex:Hide() end
+	end
+	grainBox.amount = 0
+	for _, pics in pairs(cityPics) do
+		if pics then
+			if pics.shown then
+				for _, tex in ipairs(pics) do
+					tex:SetAlpha(0)
+					tex:ClearAllPoints()
+					S.UnplaceWorld(tex)
+					tex:Hide()
+				end
+				pics.shown = false
+			end
+			pics.alpha = 0
+		end
+	end
+	for _, cave in pairs(caves) do
+		if cave and cave.frame then cave.frame:Hide() end
+	end
+	if dim then dim:Hide() end
+	BlurRest.frame:Hide()
+	BlurRest.at = -10
+	if S.SetBlur then S.SetBlur(0, 0, 0, 0, 0) end
+	local L = S.closeLayers
+	if L and L.minimap then L.minimap:Hide() end
+	if S.MinimapShown then S.MinimapShown(false) end
+	if S.SetUnderground then S.SetUnderground(0) end
+	if S.closeView then
+		S.closeView.args = nil
+		S.closeView.tiles = 0
+		S.closeView.gapTiles = 0
+		S.closeView.mix = 0
 	end
 end

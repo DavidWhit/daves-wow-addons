@@ -426,8 +426,9 @@ local function RefreshDetails(resetScroll)
 	dState.trackBtn:SetWidth(watched and 68 or 58)
 	dState.trackBtn:SetPillEnabled(true)
 
-	local isPinned = (ns.db and ns.db.pinned and ns.db.pinned[q] == true) == true
+	local isPinned = (ns.pinned and ns.pinned[q] == true and watched) == true
 	local isReady = ns.QuestReady(q)
+	local isDung = ns.DungeonInfoForQuestID and ns.DungeonInfoForQuestID(q, ns.QuestHeader and ns.QuestHeader(q) or nil) == true
 	if isPinned then
 		dState.pinBtn.text:SetText("|cff9ea4b0Pinned|r")
 		dState.pinBtn:SetWidth(58)
@@ -437,6 +438,11 @@ local function RefreshDetails(resetScroll)
 		dState.pinBtn.text:SetText("|cffe8d8a8Pin|r")
 		dState.pinBtn:SetWidth(46)
 		dState.pinBtn.tip = "Ready to turn in quests stay in the Ready to Turn In section automatically."
+		dState.pinBtn:SetPillEnabled(false)
+	elseif isDung then
+		dState.pinBtn.text:SetText("|cffe8d8a8Pin|r")
+		dState.pinBtn:SetWidth(46)
+		dState.pinBtn.tip = "Dungeon quests stay in the Dungeon Quests section automatically."
 		dState.pinBtn:SetPillEnabled(false)
 	else
 		dState.pinBtn.text:SetText("|cffe8d8a8Pin|r")

@@ -32,10 +32,15 @@ local ROW_HEIGHTS = {
 	quest = 28,
 	logquest = 28,
 	dung_open = 34,
-	boss = 27,
+	boss = 30,
+	boss_model = ns.BOSS_MODEL_ROW_H or 204,
 	bcols = 19,
 	boss_drop = 22,
 	poi = 34,
+	gmat = 38,
+	gmat_compact = 26,
+	gzone_item = 24,
+	gzones = 20,
 	result = 34,
 	note = 38,
 }
@@ -685,8 +690,24 @@ local function BuildLayersItems()
 		skey = "mapBanner",
 		label = "Show zone & coordinates banner",
 		tipTitle = "Show zone & coordinates banner",
-		tip = "Show a compact pill at the top of the map canvas with the zone's name, difficulty-coloured level bracket, and cursor/player coordinates.",
+		tip = "Show a compact minimizable pill at the bottom of the map canvas with the zone's name, difficulty-coloured level bracket, and cursor/player coordinates.",
 		checked = db.mapBanner ~= false,
+	}
+	ui.items[#ui.items + 1] = {
+		kind = "setting_check",
+		skey = "mapBannerGather",
+		label = "Show zone gathering materials",
+		tipTitle = "Show zone gathering materials",
+		tip = "Show the zone's Mining ores, Herbalism herbs, Skinning leather tiers, and Fishing catches right below the coordinates inside the bottom map banner.",
+		checked = db.mapBannerGather ~= false,
+	}
+	ui.items[#ui.items + 1] = {
+		kind = "setting_check",
+		skey = "mapBannerMyProfOnly",
+		label = "Filter map materials to my professions",
+		tipTitle = "Filter map materials to my professions",
+		tip = "When showing gathering materials in the bottom map banner, display only the gathering professions learned by this character.",
+		checked = db.mapBannerMyProfOnly == true,
 	}
 	ui.items[#ui.items + 1] = {
 		kind = "setting_check",
@@ -747,6 +768,22 @@ local function BuildLayersItems()
 			tipTitle = "Open zoomed in on me",
 			tip = "Open the seamless map zoomed in on your character. Off: open to your whole zone.",
 			checked = stitch.db.openZoomed ~= false,
+		}
+		ui.items[#ui.items + 1] = {
+			kind = "setting_check",
+			skey = "stitch_gapFills",
+			label = "Fill gaps between zones",
+			tipTitle = "Fill gaps between zones",
+			tip = "Paint hand-drawn terrain across the gaps between zones and enable OpenMap's pre-baked Continent-to-Zone transition tiles.",
+			checked = stitch.db.gapFills ~= false,
+		}
+		ui.items[#ui.items + 1] = {
+			kind = "setting_check",
+			skey = "stitch_unexplored",
+			label = "Shade unexplored areas",
+			tipTitle = "Shade unexplored areas",
+			tip = "Cover unexplored zones and areas with a smooth dark shadow. Uncheck to reveal them at full brightness (Dark shadow / Revealed / Hidden can also be chosen in Map Settings).",
+			checked = (ns.UnexploredMode and ns.UnexploredMode() == "dim") == true,
 		}
 	end
 end
@@ -927,6 +964,7 @@ end
 
 local function BuildDungeonItems()
 	local D = ns.DATA
+	ui.openBossModelInScope = false
 	local zMap, activeDung
 	if ns.ActiveDungeonContext then
 		zMap, activeDung = ns.ActiveDungeonContext()
@@ -1124,6 +1162,7 @@ local function BuildDungeonItems()
 		if not closed then
 			local hasPin = d.pin and d.pin ~= 0
 			local canOpenCur = isInsideInst and ns.HasCurrentInstanceMap and ns.HasCurrentInstanceMap()
+			local hasFloorMap = (canOpenCur or (ns.HasDungeonMap and ns.HasDungeonMap(activeDung and activeDung.instID, d.name))) == true
 			local inViewNow = false
 			if dungViewShown then
 				if hasPin and ui.dungeonOpenPin and ui.dungeonOpenPin == d.pin then
@@ -1141,8 +1180,10 @@ local function BuildDungeonItems()
 					end
 				end
 			end
-			if hasPin or canOpenCur then
-				local subParts = { inViewNow and "Floor map open" or "Open floor map & bosses" }
+			if hasPin or hasFloorMap then
+				local leadSub = inViewNow and "Dungeon map open - click for World Map"
+					or (hasFloorMap and "Click to open dungeon map & bosses" or "Show entrance on World Map")
+				local subParts = { leadSub }
 				if dTotal > 0 then
 					local rem = dTotal - dDone
 					subParts[#subParts + 1] = rem > 0 and ("%d/%d quests left"):format(rem, dTotal) or ("%d/%d done"):format(dDone, dTotal)
@@ -1151,9 +1192,11 @@ local function BuildDungeonItems()
 				ui.items[#ui.items + 1] = {
 					kind = "dung_open",
 					i = hasPin and d.pin or 0,
+					instID = activeDung and activeDung.instID or nil,
 					title = d.name,
 					sub = table.concat(subParts, "  -  "),
 					isCurrentInstance = isInsideInst,
+					hasMap = hasFloorMap,
 					inView = inViewNow,
 				}
 			end
@@ -1243,6 +1286,8 @@ local function BuildDungeonItems()
 					local dropCount = drops and math.floor(#drops / 2) or 0
 					local lootKey = tostring(bossInstID or d.name) .. ":" .. bossName
 					local lootExpanded = dropCount > 0 and ns.IsBossLootExpanded and ns.IsBossLootExpanded(lootKey) or false
+					local modelOpen = ns.IsBossModelOpen and ns.IsBossModelOpen(lootKey) == true or false
+					if modelOpen then ui.openBossModelInScope = true end
 					bossRows[#bossRows + 1] = {
 						kind = "boss",
 						num = bIdx,
@@ -1262,6 +1307,8 @@ local function BuildDungeonItems()
 						drops = drops,
 						lootKey = lootKey,
 						lootExpanded = lootExpanded,
+						modelKey = lootKey,
+						modelOpen = modelOpen,
 					}
 				end
 				ui.items[#ui.items + 1] = {
@@ -1274,6 +1321,21 @@ local function BuildDungeonItems()
 				if not bClosed then
 					for _, br in ipairs(bossRows) do
 						ui.items[#ui.items + 1] = br
+						if br.modelOpen then
+							ui.items[#ui.items + 1] = {
+								kind = "boss_model",
+								modelKey = br.modelKey,
+								bossName = br.title,
+								bossNum = br.bossNum,
+								isRare = br.isRare,
+								instID = br.instID,
+								dungeonName = br.dungeonName,
+								floorNum = br.floorNum,
+								numFloors = br.numFloors,
+								bossNote = br.bossNote,
+								inView = br.inView,
+							}
+						end
 						if br.lootExpanded and br.drops then
 							local drops = br.drops
 							ui.items[#ui.items + 1] = {
@@ -1313,6 +1375,7 @@ local TRACKER_SECTIONS = {
 	{ key = "ready", title = "Ready to Turn In" },
 	{ key = "pinned", title = "Pinned" },
 	{ key = "tracking", title = "Tracking" },
+	{ key = "dungeon", title = "Dungeon Quests" },
 	{ key = "log", title = "Quest Log" },
 }
 
@@ -1428,7 +1491,7 @@ local function BuildTrackerItems()
 	local bucketQuests = ns.CollectTrackerQuests()
 	local logMeta = BuildLogMetaMap()
 
-	-- Deduplicate chain starters in strict priority order (Focused -> Ready -> Pinned -> Tracking -> Quest Log)
+	-- Deduplicate chain starters in strict priority order (Focused -> Ready -> Pinned -> Tracking -> Dungeon Quests -> Quest Log)
 	-- so two active steps of the same branched chain never render duplicate chain blocks.
 	local seenStarter = {}
 	local fold = (ns.db and ns.db.zoneFold) or {}
@@ -1612,6 +1675,10 @@ function ns.BuildPanelItems()
 		else
 			key = "dungeon:none"
 		end
+	elseif tab == "gather" then
+		key = (ns.BuildGatherTabItems and ns.BuildGatherTabItems()) or "gather"
+	elseif tab == "drops" then
+		key = (ns.BuildWorldDropsTabItems and ns.BuildWorldDropsTabItems()) or "drops"
 	else
 		key = "layers"
 		BuildLayersItems()
@@ -1620,6 +1687,7 @@ function ns.BuildPanelItems()
 	local top = 0
 	local wantPin = ui.revealPin
 	local wantBoss = ui.revealBoss
+	local wantModelKey = ui.revealBossModelKey
 	local wantQid = (wantPin and D.qid[wantPin] ~= 0) and D.qid[wantPin] or nil
 	local fallbackIdx, qidFallbackIdx = nil, nil
 	for idx, item in ipairs(ui.items) do
@@ -1637,6 +1705,8 @@ function ns.BuildPanelItems()
 			end
 		elseif wantBoss and item.kind == "boss" and item.title == wantBoss and not ui.revealItemIdx then
 			ui.revealItemIdx = idx
+		elseif wantModelKey and item.kind == "boss_model" and item.modelKey == wantModelKey and not ui.revealItemIdx then
+			ui.revealItemIdx = idx
 		end
 	end
 	ui.totalH = top
@@ -1647,6 +1717,8 @@ function ns.BuildPanelItems()
 		end
 	elseif wantBoss and ui.list and (ui.list:GetHeight() or 0) > 0 then
 		ui.revealBoss = nil
+	elseif wantModelKey and ui.list and (ui.list:GetHeight() or 0) > 0 then
+		ui.revealBossModelKey = nil
 	end
 
 	if key ~= ui.lastKey then

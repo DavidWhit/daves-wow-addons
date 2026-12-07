@@ -146,13 +146,14 @@ end
 -- Stage Backdrop Styling, Native Map Backdrop Sync & Biome Tinting
 ---------------------------------------------------------------------------
 local function SilenceNativeTiledBackground()
+	if InCombatLockdown() then return end
 	local sc = WorldMapFrame and WorldMapFrame.ScrollContainer
 	local tiled = sc and sc.Child and sc.Child.TiledBackground
-	if tiled and tiled.SetAlpha then
+	if tiled and tiled.SetAlpha and (SafeNum(tiled.GetAlpha and tiled:GetAlpha()) or 1) > 0 then
 		tiled:SetAlpha(0)
 	end
 	local osbg = WorldMapFrame and WorldMapFrame.OverscrollBG
-	if osbg and osbg.SetAlpha then
+	if osbg and osbg.SetAlpha and (SafeNum(osbg.GetAlpha and osbg:GetAlpha()) or 1) > 0 then
 		osbg:SetAlpha(0)
 	end
 end
@@ -538,6 +539,12 @@ function ns.SyncMapStageStrata()
 	end
 end
 
+function ns.ResetMapStageFrameLevel()
+	if state.mapStage then
+		state.mapStage:SetFrameLevel(0)
+	end
+end
+
 function ns.LayoutMapStage(mapLeftX, navTopY, navH, stageTopY, mapW, bodyH)
 	if not (state.initialized and WorldMapFrame) then return end
 	local mx = SafeNum(mapLeftX) or DEFAULT_MAP_LEFT_X
@@ -798,6 +805,10 @@ end
 
 local function FitNonStitchedZoomLevels(sc)
 	if not IsNonStitchedActive(sc) then return end
+	if InCombatLockdown() then
+		state.pendingViewportFit = true
+		return
+	end
 	local vw, vh = SafeNum(sc:GetWidth()), SafeNum(sc:GetHeight())
 	if (not vw or vw <= 0 or not vh or vh <= 0)
 		and not (WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized())
@@ -861,6 +872,10 @@ end
 
 local function OnNonStitchedResetZoom(sc)
 	if state.inViewportReset or not IsNonStitchedActive(sc) then return end
+	if InCombatLockdown() then
+		state.pendingViewportFit = true
+		return
+	end
 	if not (sc.zoomLevels and sc.zoomLevels[1] and sc.InstantPanAndZoom) then return end
 
 	local coverScale = sc.zoomLevels[1].scale
@@ -906,32 +921,6 @@ local function OnNonStitchedResetZoom(sc)
 		state.inViewportReset = true
 		sc:InstantPanAndZoom(targetScale, tx, ty, true)
 		state.inViewportReset = false
-	end
-
-	-- Match OpenMap's combat fallback: if the engine refused Child:SetScale or scroll in
-	-- restricted combat, resync ScrollContainer state to what stuck and refit after combat.
-	if InCombatLockdown() then
-		local keptScale = sc.Child and SafeNum(sc.Child:GetScale())
-		local scaleRefused = keptScale and math.abs(keptScale - targetScale) > math.max(1e-3, targetScale * 1e-3)
-		if scaleRefused and keptScale > 0 then
-			sc.currentScale, sc.targetScale, sc.zoomTarget = keptScale, keptScale, keptScale
-			if sc.CalculateScrollExtents then sc:CalculateScrollExtents() end
-		end
-		local keptX = sc.GetNormalizedHorizontalScroll and SafeNum(sc:GetNormalizedHorizontalScroll())
-		local keptY = sc.GetNormalizedVerticalScroll and SafeNum(sc:GetNormalizedVerticalScroll())
-		local scrollRefused = (keptX and math.abs(keptX - tx) > 1e-3) or (keptY and math.abs(keptY - ty) > 1e-3)
-		if scaleRefused or scrollRefused then
-			if keptX and keptY then
-				sc.currentScrollX, sc.targetScrollX = keptX, keptX
-				sc.currentScrollY, sc.targetScrollY = keptY, keptY
-			end
-			if scaleRefused and WorldMapFrame.OnCanvasScaleChanged then
-				WorldMapFrame:OnCanvasScaleChanged()
-			end
-			if sc.MarkAreaTriggersDirty then sc:MarkAreaTriggersDirty() end
-			if sc.MarkViewRectDirty then sc:MarkViewRectDirty() end
-			state.pendingViewportFit = true
-		end
 	end
 end
 

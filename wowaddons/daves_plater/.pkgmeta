@@ -1,0 +1,8 @@
+package-as: daves_plater
+
+ignore:
+  - README.md
+  - NOTES.md
+  - .luacheckrc
+  - .vscode
+  - tools

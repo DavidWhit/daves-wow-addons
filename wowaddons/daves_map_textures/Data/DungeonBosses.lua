@@ -3,8 +3,7 @@
 -- 0..1 across and down (Stitch/Dungeons.lua's boss & rare pins).
 --   [instance mapID] = { [name] = { floor, x, y [, rare = true] [, spots = { { floor, x, y }, ... }] [, note = "..."] }, ... }
 --   ["minimap:<mapID>"] = the same, on its map built from the minimap pictures (Data/DungeonMinimap.lua)
--- Built from Blizzard JournalEncounter (5.5.4 / 12.1.5), pre-Cataclysm Classic spawn/waypoint tables,
--- and verified positions on WoW: Forever's drawn dungeon maps.
+-- Merged by tools/Update-MapTextures.py from upstream OpenMap DungeonBosses.lua + tools/DungeonBosses-curated.lua.
 
 local _, ns = ...
 

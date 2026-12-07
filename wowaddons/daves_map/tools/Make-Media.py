@@ -434,6 +434,43 @@ def build_tab_dungeon_icon(size: int = SIZE) -> bytearray:
     return _render_gold_sdf(size, sdf)
 
 
+def build_tab_gather_icon(size: int = SIZE) -> bytearray:
+    """Bold gold mining pickaxe (Gathering tab)."""
+    def sdf(px: float, py: float):
+        # Diagonal pickaxe shaft from bottom-left (11, 53) up through head hub (41, 23)
+        d_shaft = _sd_segment(px, py, 11.5, 53.0, 44.0, 20.5) - 4.4
+        # Curved double-pointed pick head arching across the upper-right
+        d_arm1 = _sd_segment(px, py, 41.0, 22.0, 18.5, 12.0) - (5.4 - 2.2 * max(0.0, min(1.0, (41.0 - px) / 23.0)))
+        d_arm2 = _sd_segment(px, py, 42.0, 23.0, 52.0, 45.5) - (5.4 - 2.2 * max(0.0, min(1.0, (py - 23.0) / 23.0)))
+        d_hub = math.hypot(px - 41.5, py - 22.5) - 6.4
+        d = min(d_shaft, d_arm1, d_arm2, d_hub)
+        return d, 0.78, (py < 24.0)
+    return _render_gold_sdf(size, sdf)
+
+
+def build_tab_drops_icon(size: int = SIZE) -> bytearray:
+    """Bold gleaming faceted loot gem / diamond with crown facets (World Drops tab)."""
+    def sdf(px: float, py: float):
+        # Classic cut RPG loot gem: wide flat crown top (y=13..25), tapered brilliant pavilion down to (32, 55)
+        ax = abs(px - 32.0)
+        # Crown trapezoid: top half-width 13 at y=13, widening to half-width 22 at y=25
+        t_crown = max(0.0, min(1.0, (py - 13.0) / 12.0))
+        hw_crown = 13.0 + 9.0 * t_crown
+        d_crown = max(13.0 - py, py - 25.0, ax - hw_crown)
+        # Pavilion V-point: half-width 22 at y=25 tapering linearly to 0 at y=55
+        t_pav = max(0.0, min(1.0, (py - 25.0) / 30.0))
+        hw_pav = 22.0 * (1.0 - t_pav)
+        d_pav = max(25.0 - py, py - 55.0, (ax - hw_pav) * 0.80)
+        d_gem = min(d_crown, d_pav) - 1.2
+        # Subtle recessed girdle/facet groove lines carved into the upper sheen
+        girdle = abs(py - 25.0) < 1.8
+        cyl = 0.96 if py < 25.0 else max(0.42, math.cos(min(1.0, ax / max(4.0, hw_pav)) * 1.15))
+        if girdle:
+            cyl = 0.48
+        return d_gem, cyl, (py < 24.0 and ax < 14.0)
+    return _render_gold_sdf(size, sdf)
+
+
 def build_back_icon(size: int = SIZE) -> bytearray:
     """Crisp bold gold left-pointing arrow for the slim left-rail Back button."""
     def sdf(px: float, py: float):
@@ -515,6 +552,8 @@ def main():
     write_tga_bytes(os.path.join(media, "tab_tracker.tga"), build_tab_tracker_icon(SIZE), SIZE)
     write_tga_bytes(os.path.join(media, "tab_zone.tga"), build_tab_zone_icon(SIZE), SIZE)
     write_tga_bytes(os.path.join(media, "tab_dungeon.tga"), build_tab_dungeon_icon(SIZE), SIZE)
+    write_tga_bytes(os.path.join(media, "tab_gather.tga"), build_tab_gather_icon(SIZE), SIZE)
+    write_tga_bytes(os.path.join(media, "tab_drops.tga"), build_tab_drops_icon(SIZE), SIZE)
     write_tga_bytes(os.path.join(media, "back.tga"), build_back_icon(SIZE), SIZE)
     sack_gear = os.path.join(here, "..", "..", "daves_sack", "Media", "gear.tga")
     if os.path.isfile(sack_gear):

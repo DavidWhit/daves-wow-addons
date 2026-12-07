@@ -109,12 +109,26 @@ function ns.LinkQuestInChat(questID, openIfClosed)
 	return false
 end
 
+function ns.QuestHeader(questID)
+	if issecretvalue(questID) or type(questID) ~= "number" or questID == 0 then return nil end
+	if C_QuestLog and C_QuestLog.GetHeaderIndexForQuest then
+		local ok, hIdx = pcall(C_QuestLog.GetHeaderIndexForQuest, questID)
+		if ok and type(hIdx) == "number" and not issecretvalue(hIdx) and hIdx > 0 then
+			local hInfo = ns.QuestInfo(hIdx)
+			if hInfo and type(hInfo.title) == "string" and not issecretvalue(hInfo.title) and hInfo.title ~= "" then
+				return hInfo.title
+			end
+		end
+	end
+	return nil
+end
+
 function ns.ToggleQuestTrack(questID)
-	if type(questID) ~= "number" or questID == 0 or issecretvalue(questID) or not ns.QuestInLog(questID) then
+	if issecretvalue(questID) or type(questID) ~= "number" or questID == 0 or not ns.QuestInLog(questID) then
 		return false
 	end
 	if ns.QuestWatched(questID) then
-		if ns.db and ns.db.pinned then ns.db.pinned[questID] = nil end
+		if ns.pinned then ns.pinned[questID] = nil end
 		ns.RemoveQuestWatch(questID)
 		ns.Sound("IG_MAINMENU_OPTION_CHECKBOX_OFF")
 		return false
@@ -129,11 +143,19 @@ function ns.ToggleQuestTrack(questID)
 		end
 		return false
 	end
-	if ns.db and ns.db.trackMyZone and not ns.QuestReady(questID) then
-		if type(ns.db.pinned) ~= "table" then ns.db.pinned = {} end
-		ns.db.pinned[questID] = true
+	local ok = ns.AddQuestWatch(questID)
+	if not ok and not ns.QuestWatched(questID) then
+		return false
 	end
-	ns.AddQuestWatch(questID)
+	local isDung = ns.DungeonInfoForQuestID and ns.DungeonInfoForQuestID(questID, ns.QuestHeader(questID)) == true
+	if ns.db and ns.db.trackMyZone and not ns.QuestReady(questID) and not isDung then
+		if type(ns.pinned) ~= "table" then
+			daves_mapCharDB = type(daves_mapCharDB) == "table" and daves_mapCharDB or {}
+			daves_mapCharDB.pinned = type(daves_mapCharDB.pinned) == "table" and daves_mapCharDB.pinned or {}
+			ns.pinned = daves_mapCharDB.pinned
+		end
+		ns.pinned[questID] = true
+	end
 	ns.Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 	return true
 end
@@ -143,8 +165,10 @@ function ns.PinQuest(questID)
 		return false
 	end
 	if ns.QuestReady(questID) then return false end
-	if ns.db and ns.db.pinned and ns.db.pinned[questID] then return false end
-	local needWatch = not ns.QuestWatched(questID)
+	if ns.DungeonInfoForQuestID and ns.DungeonInfoForQuestID(questID, ns.QuestHeader(questID)) == true then return false end
+	local watched = ns.QuestWatched(questID)
+	if ns.pinned and ns.pinned[questID] and watched then return false end
+	local needWatch = not watched
 	if needWatch then
 		local maxWatches = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
 		local curWatches = (C_QuestLog.GetNumQuestWatches and C_QuestLog.GetNumQuestWatches()) or 0
@@ -156,14 +180,17 @@ function ns.PinQuest(questID)
 			end
 			return false
 		end
+		local ok = ns.AddQuestWatch(questID)
+		if not ok and not ns.QuestWatched(questID) then
+			return false
+		end
 	end
-	if ns.db then
-		if type(ns.db.pinned) ~= "table" then ns.db.pinned = {} end
-		ns.db.pinned[questID] = true
+	if type(ns.pinned) ~= "table" then
+		daves_mapCharDB = type(daves_mapCharDB) == "table" and daves_mapCharDB or {}
+		daves_mapCharDB.pinned = type(daves_mapCharDB.pinned) == "table" and daves_mapCharDB.pinned or {}
+		ns.pinned = daves_mapCharDB.pinned
 	end
-	if needWatch then
-		ns.AddQuestWatch(questID)
-	end
+	ns.pinned[questID] = true
 	ns.Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 	return true
 end
@@ -217,7 +244,7 @@ ns.NO_DATA = "Tell Dave to give me the data file."   -- shown in chat and on the
 
 local DEFAULTS = {
 	enabled = true,         -- draw the layer on the world map
-	panelTab = "tracker",   -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon"
+	panelTab = "tracker",   -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon" | "gather" | "drops"
 	pinScale = 1.0,         -- pin size
 	panelScale = 1.0,       -- Dave's Map window scale (0.5..1.5, matching daves_sack)
 	background = 0.8,       -- Dave's Map background opacity (0.2..1.0, matching daves_sack)
@@ -228,7 +255,10 @@ local DEFAULTS = {
 	groupQuestCount = true, -- show party/raid quest-count number pills on Dave's Map & the Objective Tracker
 	trackerTrackedOnly = false, -- in Tracker & Log, hide untracked Quest Log quests and show only currently tracked/active quests
 	minimalQuestInfo = false,   -- minimal quest rows only (hides chains, chain steps, reward items, and Starter/XP columns)
-	mapBanner = true,       -- top-center zone level bracket & coordinates pill on the map canvas
+	mapBanner = true,       -- bottom-center minimizable zone level bracket & coordinates pill on the map canvas
+	mapBannerGather = true, -- show zone gathering materials (Ore, Herbs, Skin, Fish) below coordinates in the map banner
+	mapBannerMyProfOnly = false, -- filter map banner gathering materials to the character's learned professions
+	mapBannerMinimized = false,  -- collapse the bottom map banner into a compact 'Map Info' button
 	nodeShimmer = false,    -- optional loot-style golden sparkle on soft-interact harvestable nodes (NodeShimmer.lua)
 	questSort = "lvl",      -- "lvl" | "xp" | "starter" | "name"
 	questSortAsc = true,    -- sort direction for questSort
@@ -248,6 +278,34 @@ function ns.BackgroundStyle(key)
 		if s.key == key then return s end
 	end
 	return ns.BACKGROUND_STYLES[1]
+end
+
+ns.UNEXPLORED_MODES = {
+	{ key = "dim",  name = "Dark shadow" },
+	{ key = "show", name = "Revealed" },
+	{ key = "hide", name = "Hidden" },
+}
+
+function ns.UnexploredMode()
+	local stitch = ns.OM and ns.OM:GetModule("worldmap")
+	if stitch and stitch.db and not (ns.OpenMapOn and ns.OpenMapOn()) then
+		local v = (stitch.Unexplored and stitch.Unexplored()) or stitch.db.unexplored
+		if v == "dim" or v == "show" or v == "hide" then return v end
+	end
+	return "dim"
+end
+
+function ns.SetUnexploredMode(mode)
+	if mode ~= "dim" and mode ~= "show" and mode ~= "hide" then return false end
+	local stitch = ns.OM and ns.OM:GetModule("worldmap")
+	if not (stitch and stitch.db and not (ns.OpenMapOn and ns.OpenMapOn())) then return false end
+	if stitch.SetUnexplored then
+		stitch.SetUnexplored(mode)
+	else
+		stitch.db.unexplored = mode
+		if stitch.Refresh then stitch:Refresh() end
+	end
+	return true
 end
 
 local LAYER_EXCLUDED_ICONS = {
@@ -344,7 +402,6 @@ function ns:ADDON_LOADED(name)
 	end
 	daves_mapDB.hidden = nil           -- replaced by layerOn in 0.8.0 (only tracked quest objectives draw by default)
 	if type(daves_mapDB.layerOn) ~= "table" then daves_mapDB.layerOn = {} end -- [category id] = true: optional non-quest POI layer on
-	if type(daves_mapDB.pinned) ~= "table" then daves_mapDB.pinned = {} end   -- [questID] = true: stays tracked across zones
 	if type(daves_mapDB.questTitles) ~= "table" then daves_mapDB.questTitles = {} end   -- [questID] = title: Forever quest IDs -> titles
 	if type(daves_mapDB.questRewards) ~= "table" then daves_mapDB.questRewards = {} end -- [questID] = { itemID, ... } from live client
 	if type(daves_mapDB.zoneFold) ~= "table" then daves_mapDB.zoneFold = { locked = true, done = true } end
@@ -365,6 +422,8 @@ function ns:ADDON_LOADED(name)
 	ns.db = daves_mapDB
 	daves_mapCharDB = type(daves_mapCharDB) == "table" and daves_mapCharDB or {}
 	if type(daves_mapCharDB.doneQuests) ~= "table" then daves_mapCharDB.doneQuests = {} end
+	if type(daves_mapCharDB.pinned) ~= "table" then daves_mapCharDB.pinned = {} end   -- [questID] = true: per-character pinned quests
+	ns.pinned = daves_mapCharDB.pinned
 	ns.factions = type(daves_mapCharDB.factions) == "table" and daves_mapCharDB.factions or ns.DefaultFactions()
 	if ns.InitStitch then ns.InitStitch(daves_mapDB, daves_mapCharDB) end   -- the seamless map's settings (Stitch\Base.lua)
 
@@ -383,7 +442,9 @@ function ns:ADDON_LOADED(name)
 		daves_mapDB.portsLayerDefaultOn = true
 	end
 	ns.SyncOpenMapTransports()
-	if daves_mapDB.panelTab ~= "layers" and daves_mapDB.panelTab ~= "tracker" and daves_mapDB.panelTab ~= "zone" and daves_mapDB.panelTab ~= "dungeon" then
+	if daves_mapDB.panelTab ~= "layers" and daves_mapDB.panelTab ~= "tracker"
+		and daves_mapDB.panelTab ~= "zone" and daves_mapDB.panelTab ~= "dungeon"
+		and daves_mapDB.panelTab ~= "gather" and daves_mapDB.panelTab ~= "drops" then
 		daves_mapDB.panelTab = "tracker"
 	end
 
@@ -413,9 +474,11 @@ function ns.EnforceWindowedOpaqueMap()
 		end
 	end
 	if WorldMapFrame then
-		local a = WorldMapFrame:GetAlpha()
-		if type(a) == "number" and not issecretvalue(a) and a < 1 then
-			WorldMapFrame:SetAlpha(1)
+		if not InCombatLockdown() then
+			local a = WorldMapFrame:GetAlpha()
+			if type(a) == "number" and not issecretvalue(a) and a < 1 then
+				WorldMapFrame:SetAlpha(1)
+			end
 		end
 		local mm = WorldMapFrame.BorderFrame and WorldMapFrame.BorderFrame.MaximizeMinimizeFrame
 		if mm then
@@ -432,12 +495,34 @@ function ns.EnforceWindowedOpaqueMap()
 	end
 end
 
+function ns.MigratePinnedIfReady()
+	if not daves_mapCharDB or daves_mapCharDB.pinnedMigrated then return end
+	local legacy = daves_mapDB and daves_mapDB.pinned
+	if type(legacy) ~= "table" or not next(legacy) then
+		daves_mapCharDB.pinnedMigrated = true
+		return
+	end
+	if ns.NumQuestLogEntries() <= 0 then return end
+	daves_mapCharDB.pinnedMigrated = true
+	for q, v in pairs(legacy) do
+		if v == true and type(q) == "number" and not issecretvalue(q)
+			and ns.QuestInLog(q) and ns.QuestWatched(q) and not ns.QuestReady(q)
+			and not (ns.DungeonInfoForQuestID and ns.DungeonInfoForQuestID(q, ns.QuestHeader(q)) == true) then
+			ns.pinned[q] = true
+		end
+	end
+end
+
 function ns:PLAYER_LOGIN()
 	if type(daves_mapCharDB.factions) ~= "table" then   -- { [1] Alliance, [2] Horde, [3] Neutral }: yours and neutral to start with
 		daves_mapCharDB.factions = ns.DefaultFactions()
 	end
 	ns.factions = daves_mapCharDB.factions
+	if type(daves_mapCharDB.pinned) ~= "table" then daves_mapCharDB.pinned = {} end
+	ns.pinned = daves_mapCharDB.pinned
+	ns.MigratePinnedIfReady()
 	ns.EnforceWindowedOpaqueMap()
+	events:RegisterEvent("SKILL_LINES_CHANGED")
 	if ns.InitQuests then ns.InitQuests() end
 	ns.InitTracker()
 	if ns.InitNodeShimmer then ns.InitNodeShimmer() end
@@ -451,6 +536,10 @@ function ns:PLAYER_LOGIN()
 	else
 		ns.Print(("v%s loaded (no daves_map_data - %s)"):format(ns.VERSION, ns.NO_DATA))
 	end
+end
+
+function ns:SKILL_LINES_CHANGED()
+	if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
 end
 
 ---------------------------------------------------------------------------
@@ -477,6 +566,11 @@ SlashCmdList["DAVES_MAP"] = function(msg)
 		ns.Print("Dave's Map opens and closes automatically with the world map (M).")
 	elseif msg == "zone" then
 		ns.ReportZone()
+	elseif msg == "zone sync" then
+		if ns.TrackZoneQuests then ns.TrackZoneQuests(true) end
+		ns.ReportZone()
+	elseif msg == "group" then
+		if ns.ReportGroupQuests then ns.ReportGroupQuests() end
 	elseif msg == "check" or msg:match("^check%s+") then
 		local qid = tonumber(msg:match("^check%s+(%d+)"))
 		if qid then
@@ -513,6 +607,8 @@ SlashCmdList["DAVES_MAP"] = function(msg)
 		end
 	elseif msg == "calib" then
 		if ns.ReportCalibration then ns.ReportCalibration() end
+	elseif msg == "pos" then
+		if ns.ReportWindowPosition then ns.ReportWindowPosition() end
 	elseif msg == "version" then
 		local D, OM = ns.DATA, ns.OM
 		ns.Print(ns.VERSION .. (D and (" - data: %s, %s, %s"):format(D.source.map, D.source.fetched, D.source.questDb or "no quest db") or " - no data")
@@ -529,7 +625,7 @@ SlashCmdList["DAVES_MAP"] = function(msg)
 			mod:Diag()
 		end
 	else
-		ns.Print("commands: /dmap [toggle | reset | options | style | check [questID] | calib | zone | seamless | version]")
+		ns.Print("commands: /dmap [toggle | reset | options | style | check [questID] | calib | pos | zone [sync] | group | seamless | version]")
 	end
 end
 

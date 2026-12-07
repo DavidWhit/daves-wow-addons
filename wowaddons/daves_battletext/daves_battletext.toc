@@ -1,0 +1,18 @@
+## Interface: 16001
+## Title: Dave Battle Text
+## Notes: Optimized scrolling battle text for WoW: Forever with multiple fonts and Edit Mode lanes.
+## Author: davidwhit5
+## Version: 0.2.14
+## IconTexture: Interface\Icons\Ability_Warrior_SavageBlow
+## SavedVariables: daves_battletextDB
+## AddonCompartmentFunc: daves_battletext_OnCompartmentClick
+
+Core.lua
+EditModeDialog.lua
+Fonts.lua
+Engine.lua
+SpellMatch.lua
+Events.lua
+Summary.lua
+EditMode.lua
+Options.lua

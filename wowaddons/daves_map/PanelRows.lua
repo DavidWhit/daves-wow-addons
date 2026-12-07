@@ -21,6 +21,7 @@ local COL_DROP_TYPE_W = 128
 local COL_GAP = 6
 local COL_STR_GAP = 8
 local CHAIN_BTN_W = 42
+local MODEL_BTN_W = 44
 local BOSS_TBL_LEFT = 12
 
 local HAS_LOCK_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("Padlock")) ~= nil
@@ -153,6 +154,17 @@ local function ResetRow(row)
 	row.selBar:SetColorTexture(1, 0.84, 0.25, 0.95)
 	row.selBar:Hide()
 	row.rewardBg:Hide()
+	row.bossRing:Hide()
+	row.bossRing:ClearAllPoints()
+	row.bossPortBg:Hide()
+	row.bossPortBg:ClearAllPoints()
+	row.bossPort:Hide()
+	row.bossPort:ClearAllPoints()
+	row.bossPort:SetSize(21, 21)
+	row.bossPort:SetTexCoord(0, 1, 0, 1)
+	row.bossPort:SetVertexColor(1, 1, 1)
+	row.bossPort:SetDesaturated(false)
+	row.bossPort:SetAlpha(1)
 	row.tick:SetShown(false)
 	row.icon:Hide()
 	row.icon:ClearAllPoints()
@@ -187,6 +199,9 @@ local function ResetRow(row)
 	row.chainBtn:ClearAllPoints()
 	row.chainBtn:SetWidth(CHAIN_BTN_W)
 	row.chainBtn.lbl:SetText("")
+	row.modelBtn:Hide()
+	row.modelBtn:ClearAllPoints()
+	row.modelBtn.lbl:SetText("")
 	row.groupBadge.questID = nil
 	row.groupBadge:Hide()
 	row.groupBadge:ClearAllPoints()
@@ -435,11 +450,37 @@ local function RenderRow(row, item, yTop)
 			end
 			row.selBar:Show()
 		end
-		row.num:SetPoint("LEFT", row, "LEFT", 10, -1)
+		row.num:SetPoint("LEFT", row, "LEFT", 9, -1)
 		if item.isRare then
 			row.num:SetText("|cff7fd4ffR|r")
+			row.bossRing:SetVertexColor(0.36, 0.84, 1, 0.94)
+			row.bossPortBg:SetVertexColor(0.03, 0.08, 0.13, 0.94)
 		else
 			row.num:SetText(("|cffffd100%d.|r"):format(item.bossNum or item.num or 1))
+			row.bossRing:SetVertexColor(0.88, 0.68, 0.22, 0.90)
+			row.bossPortBg:SetVertexColor(0.04, 0.03, 0.02, 0.94)
+		end
+		row.bossRing:SetSize(24, 24)
+		row.bossRing:SetPoint("LEFT", row, "LEFT", 27, -1)
+		row.bossRing:Show()
+		row.bossPortBg:SetSize(20, 20)
+		row.bossPortBg:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
+		row.bossPortBg:Show()
+		local portMode = "fallback"
+		if ns.PaintBossPortrait then
+			portMode = ns.PaintBossPortrait(row.bossPort, item.instID, item.dungeonName, item.title, item.isRare, true, true)
+		end
+		if portMode == "portrait" or portMode == "icon" then
+			row.bossPort:SetSize(21, 21)
+			row.bossPort:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
+			row.bossPort:Show()
+		else
+			if ns.PaintBossFallbackIcon then
+				ns.PaintBossFallbackIcon(row.icon, item.isRare)
+			end
+			row.icon:SetSize(16, 16)
+			row.icon:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
+			row.icon:Show()
 		end
 		local rightPad = ROW_PAD
 		if item.dropCount and item.dropCount > 0 then
@@ -462,10 +503,21 @@ local function RenderRow(row, item, yTop)
 			cb:Show()
 			rightPad = ROW_PAD + pillW + 6
 		end
+		local mb = row.modelBtn
+		mb:SetPoint("RIGHT", row, "RIGHT", -rightPad, -1)
+		if item.modelOpen then
+			mb.frame:SetVertexColor(1, 0.96, 0.80, 1)
+			mb.lbl:SetText("|cffffd200Model|r")
+		else
+			mb.frame:SetVertexColor(0.76, 0.72, 0.62, 0.82)
+			mb.lbl:SetText("|cffb8b09cModel|r")
+		end
+		mb:Show()
+		rightPad = rightPad + MODEL_BTN_W + 6
 		row.label:ClearAllPoints()
 		row.count:ClearAllPoints()
 		row.count:SetPoint("RIGHT", row, "RIGHT", -rightPad, -1)
-		row.label:SetPoint("LEFT", row, "LEFT", 32, -1)
+		row.label:SetPoint("LEFT", row, "LEFT", 56, -1)
 		row.label:SetPoint("RIGHT", row.count, "LEFT", -6, 0)
 		row.sub:Hide()
 		row.label:SetText((item.isRare and "|cff8ce0ff" or "|cffffd870") .. (item.title or "") .. "|r")
@@ -486,6 +538,11 @@ local function RenderRow(row, item, yTop)
 		else
 			row.count:SetText("")
 		end
+		return
+	end
+
+	if item.kind == "boss_model" then
+		if row.hl then row.hl:Hide() end
 		return
 	end
 
@@ -545,8 +602,110 @@ local function RenderRow(row, item, yTop)
 		return
 	end
 
+	if item.kind == "gmat_compact" then
+		local e = item.entry
+		if item.expanded then
+			row.selBg:SetColorTexture(0.95, 0.78, 0.25, 0.09)
+			row.selBg:Show()
+			row.selBar:SetColorTexture(0.86, 0.68, 0.25, 0.72)
+			row.selBar:Show()
+		end
+		row.icon:SetSize(16, 16)
+		row.icon:SetPoint("LEFT", ROW_PAD + 3, 0)
+		row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		row.icon:SetTexture((e and e.icon) or 134400)
+		row.icon:Show()
+		local nz = (e and e.zones) and #e.zones or 0
+		local tag = item.expanded and "|cffffd200[-]|r" or "|cff9a9fa8[+]|r"
+		local skillPart = (item.showSkill and e and e.catLabel) and (("|c%s%s|r |cff666666-|r "):format(e.color or "ffe6b36a", e.catLabel)) or ""
+		row.count:SetText(("%s|cffb8bec8%d %s|r  %s"):format(skillPart, nz, nz == 1 and "zone" or "zones", tag))
+		PlaceRowLabels(row, ROW_PAD + 24, false)
+		row.label:SetText(e and ("|c%s%s|r"):format(e.color or "ffe6b36a", e.name or "") or "")
+		return
+	end
+
+	if item.kind == "gmat" then
+		local e = item.entry
+		if item.expanded then
+			row.selBg:SetColorTexture(0.95, 0.78, 0.25, 0.09)
+			row.selBg:Show()
+			row.selBar:SetColorTexture(0.86, 0.68, 0.25, 0.72)
+			row.selBar:Show()
+		end
+		row.icon:SetSize(18, 18)
+		row.icon:SetPoint("LEFT", ROW_PAD + 2, 0)
+		row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		local titleTxt, rightTxt
+		if item.isDrop and e and e.itemID then
+			local name, hex, icon = ns.ItemDisplay(e.itemID)
+			row.icon:SetTexture(icon or 134400)
+			titleTxt = ("|c%s%s|r"):format(hex or e.color or "ffe8d8a8", name or e.name or ("Item #" .. tostring(e.itemID)))
+			local pctTxt = (e.rate10 and e.rate10 > 0 and ns.FormatDropPct) and ns.FormatDropPct(e.rate10) or nil
+			rightTxt = ("|c%s%s|r%s"):format(e.color or "ffd8dde6", e.catLabel or "World Drop", pctTxt and (" |cffffd200" .. pctTxt .. "|r") or "")
+		elseif e then
+			row.icon:SetTexture(e.icon or 134400)
+			titleTxt = ("|c%s%s|r"):format(e.color or "ffe6b36a", e.name or "")
+			local nz = e.zones and #e.zones or 0
+			rightTxt = ("|c%s%s|r |cff888888(%d %s)|r"):format(e.color or "ffe6b36a", e.catLabel or "", nz, nz == 1 and "zone" or "zones")
+		end
+		row.icon:Show()
+		row.count:SetText(rightTxt or "")
+		PlaceRowLabels(row, ROW_PAD + 26, true)
+		row.label:SetText(titleTxt or "")
+		row.sub:SetText(item.sub or "")
+		return
+	end
+
+	if item.kind == "gzone_item" then
+		row.rewardBg:ClearAllPoints()
+		row.rewardBg:SetPoint("TOPLEFT", BOSS_TBL_LEFT, 0)
+		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 0)
+		if item.isHere then
+			row.rewardBg:SetColorTexture(0.16, 0.42, 0.24, 0.24)
+			row.bossDropRail:SetColorTexture(0.35, 0.90, 0.48, 0.65)
+		else
+			row.rewardBg:SetColorTexture(0.09, 0.08, 0.06, 0.36)
+			row.bossDropRail:SetColorTexture(0.76, 0.58, 0.24, 0.36)
+		end
+		row.rewardBg:Show()
+		row.bossDropRail:Show()
+		local z = item.zone
+		local zName = z and z.name or ""
+		if item.highlight then
+			zName = "|cffffd200" .. zName .. "|r"
+		elseif item.isHere then
+			zName = "|cff78ff98" .. zName .. "|r |cff88c896(Here)|r"
+		else
+			zName = "|cffe8e2d2" .. zName .. "|r"
+		end
+		row.count:SetText(item.rangeTag or "")
+		PlaceRowLabels(row, BOSS_TBL_LEFT + 10, false)
+		row.label:SetText(zName)
+		return
+	end
+
+	if item.kind == "gzones" then
+		row.rewardBg:ClearAllPoints()
+		row.rewardBg:SetPoint("TOPLEFT", BOSS_TBL_LEFT, 0)
+		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 0)
+		row.rewardBg:SetColorTexture(0.09, 0.08, 0.06, 0.38)
+		row.rewardBg:Show()
+		row.bossDropRail:SetColorTexture(0.76, 0.58, 0.24, 0.36)
+		row.bossDropRail:Show()
+		row.count:SetText("")
+		PlaceRowLabels(row, BOSS_TBL_LEFT + 8, false)
+		row.label:SetText(item.text or "")
+		return
+	end
+
 	if item.kind == "dung_open" then
 		local i = item.i
+		if item.inView then
+			row.selBg:SetColorTexture(0.58, 0.36, 0.92, 0.14)
+			row.selBg:Show()
+			row.selBar:SetColorTexture(0.76, 0.56, 1, 0.92)
+			row.selBar:Show()
+		end
 		row.icon:SetPoint("LEFT", 5, 0)
 		if i and i ~= 0 and D.cat[i] then
 			ns.PaintCategoryIcon(row.icon, D.cat[i])
@@ -555,7 +714,7 @@ local function RenderRow(row, item, yTop)
 			row.icon:SetTexCoord(.08, .92, .08, .92)
 		end
 		row.icon:Show()
-		row.count:SetText(item.inView and "|cff59ff73Viewing|r" or "|cff7fd4ffFloors|r")
+		row.count:SetText(item.inView and "|cff59ff73Map On|r" or (item.hasMap and "|cff7fd4ffMap Off|r" or "|cffe8d8a8Entrance|r"))
 		PlaceRowLabels(row, 23, true)
 		row.label:SetText("|cffd2a6ff" .. item.title .. " Map|r")
 		row.sub:SetText(item.sub or "")
@@ -1034,9 +1193,15 @@ local function FirstVisibleIndex(items, scrollY)
 end
 
 local function Render()
-	if not ui.list or (ui.detailsPane and ui.detailsPane:IsShown()) then return end
+	if not ui.list or (ui.detailsPane and ui.detailsPane:IsShown()) then
+		if ns.DetachBossModel then ns.DetachBossModel(true) end
+		return
+	end
 	local listH = ui.list:GetHeight()
-	if not listH or listH <= 0 then return end
+	if not listH or listH <= 0 then
+		if ns.DetachBossModel then ns.DetachBossModel(true) end
+		return
+	end
 	local items = ui.items
 	local totalH = ui.totalH or 0
 	local maxScroll = math.max(0, totalH - listH)
@@ -1044,12 +1209,22 @@ local function Render()
 	if ui.revealItemIdx then
 		local target = items[ui.revealItemIdx]
 		local pinTop = target and target.kind == "boss"
+		local isBossModel = target and target.kind == "boss_model"
 		ui.revealItemIdx = nil
 		ui.revealPin = nil
 		ui.revealBoss = nil
+		ui.revealBossModelKey = nil
 		if target then
 			if pinTop then
 				ui.scrollPx = math.min(maxScroll, math.max(0, target.top - 8))
+			elseif isBossModel then
+				local hdrTop = math.max(0, target.top - 32)
+				if (target.top + target.h) > (ui.scrollPx + listH - 4) then
+					ui.scrollPx = math.min(maxScroll, math.max(0, target.top + target.h - listH + 8))
+				end
+				if hdrTop < ui.scrollPx then
+					ui.scrollPx = math.min(maxScroll, hdrTop)
+				end
 			elseif target.top < (ui.scrollPx + 24) then
 				ui.scrollPx = math.max(0, target.top - 28)
 			elseif (target.top + target.h) > (ui.scrollPx + listH - 24) then
@@ -1063,21 +1238,32 @@ local function Render()
 	local tipOwner = GameTooltip:IsShown() and GameTooltip:GetOwner() or nil
 	local first = FirstVisibleIndex(items, ui.scrollPx)
 	local r = 0
+	local modelRow, modelItem, modelYTop = nil, nil, nil
 	for idx = first, #items do
 		local it = items[idx]
 		if it.top >= ui.scrollPx + listH then break end
 		r = r + 1
 		local row = ui.rows[r] or MakeRow(r)
-		RenderRow(row, it, it.top - ui.scrollPx)
+		local yTop = it.top - ui.scrollPx
+		RenderRow(row, it, yTop)
+		if it.kind == "boss_model" then
+			modelRow, modelItem, modelYTop = row, it, yTop
+		end
 	end
 	for k = r + 1, #ui.rows do
 		local row = ui.rows[k]
-		if tipOwner and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
+		if tipOwner and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn or tipOwner == row.modelBtn) then
 			GameTooltip:Hide()
 			tipOwner = nil
 		end
 		row:Hide()
 		row.item = nil
+	end
+	local listVisible = ui.list:IsVisible() == true
+	if listVisible and modelRow and modelItem and ns.IsBossModelOpen and ns.IsBossModelOpen(modelItem.modelKey) and ns.AttachBossModelToRow then
+		ns.AttachBossModelToRow(modelRow, modelItem, listH, modelYTop)
+	elseif ns.DetachBossModel then
+		ns.DetachBossModel(ui.openBossModelKey ~= nil)
 	end
 	if hoverBossRow then
 		local it = hoverBossRow:IsShown() and hoverBossRow.item or nil
@@ -1098,7 +1284,7 @@ local function Render()
 	if tipOwner then
 		for k = 1, r do
 			local row = ui.rows[k]
-			if row and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
+			if row and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn or tipOwner == row.modelBtn) then
 				GameTooltip:Hide()
 				local over = tipOwner:IsShown() and tipOwner:IsMouseOver()
 				if not issecretvalue(over) and over and row.item then
@@ -1142,7 +1328,7 @@ local function ApplySettingToggle(skey)
 		db.trackMyZone = not (db.trackMyZone ~= false)
 		Sound(db.trackMyZone and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
 		if ns.NotifySetting then ns.NotifySetting("trackMyZone") end
-		if ns.TrackZoneQuests then ns.TrackZoneQuests() end
+		if ns.TrackZoneQuests then ns.TrackZoneQuests(true) end
 		ns.OnLayerChanged()
 	elseif skey == "focusQuest" then
 		db.focusQuest = not (db.focusQuest ~= false)
@@ -1190,7 +1376,22 @@ local function ApplySettingToggle(skey)
 		db.mapBanner = not (db.mapBanner ~= false)
 		Sound(db.mapBanner and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
 		if ns.NotifySetting then ns.NotifySetting("mapBanner") end
+		if ns.InvalidateMapBanner then ns.InvalidateMapBanner() end
 		if ns.Refresh then ns.Refresh() end
+	elseif skey == "mapBannerGather" then
+		db.mapBannerGather = not (db.mapBannerGather ~= false)
+		Sound(db.mapBannerGather and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+		if ns.NotifySetting then ns.NotifySetting("mapBannerGather") end
+		if ns.RefreshStyleDialog then ns.RefreshStyleDialog() end
+		if ns.InvalidateMapBanner then ns.InvalidateMapBanner() end
+		ns.OnLayerChanged()
+	elseif skey == "mapBannerMyProfOnly" then
+		db.mapBannerMyProfOnly = not (db.mapBannerMyProfOnly == true)
+		Sound(db.mapBannerMyProfOnly and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+		if ns.NotifySetting then ns.NotifySetting("mapBannerMyProfOnly") end
+		if ns.RefreshStyleDialog then ns.RefreshStyleDialog() end
+		if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
+		ns.OnLayerChanged()
 	elseif skey == "nodeShimmer" then
 		local nextOn = not (db.nodeShimmer == true)
 		Sound(nextOn and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
@@ -1223,6 +1424,20 @@ local function ApplySettingToggle(skey)
 			stitch.db.openZoomed = not (stitch.db.openZoomed ~= false)
 			Sound(stitch.db.openZoomed and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
 			if ns.NotifySetting then ns.NotifySetting("openZoomed") end
+			ns.OnLayerChanged()
+		elseif skey == "stitch_gapFills" then
+			stitch.db.gapFills = not (stitch.db.gapFills ~= false)
+			Sound(stitch.db.gapFills and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+			if stitch.Refresh then stitch:Refresh() end
+			if ns.NotifySetting then ns.NotifySetting("gapFills") end
+			ns.OnLayerChanged()
+		elseif skey == "stitch_unexplored" then
+			local cur = ns.UnexploredMode and ns.UnexploredMode() or "dim"
+			local nextMode = (cur == "dim") and "show" or "dim"
+			if ns.SetUnexploredMode then ns.SetUnexploredMode(nextMode) end
+			Sound(nextMode == "dim" and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+			if ns.NotifySetting then ns.NotifySetting("unexplored") end
+			if ns.RefreshStyleDialog then ns.RefreshStyleDialog() end
 			ns.OnLayerChanged()
 		end
 	end
@@ -1428,7 +1643,7 @@ local function OnRowClick(row, button)
 	end
 	local D, db = ns.DATA, ns.db
 	local item = row.item
-	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" or item.kind == "bcols" then return end
+	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" or item.kind == "bcols" or item.kind == "boss_model" then return end
 
 	if item.kind == "head" then
 		if item.action == "toggle_all_layers" then
@@ -1483,7 +1698,7 @@ local function OnRowClick(row, button)
 			Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 			local target = ns.ActivePinTarget(item.questPin)
 			local fromRef = LockIfRefTab(target)
-			if ns.CloseDungeonView then ns.CloseDungeonView() end
+			if ns.CloseDungeonView then ns.CloseDungeonView(true) end
 			ns.SetFocusedPin(item.questPin, true)
 			if ns.SyncQuestDetailsPane then ns.SyncQuestDetailsPane(item.questPin) end
 			ns.ShowPinMap(target, true, fromRef)
@@ -1499,6 +1714,9 @@ local function OnRowClick(row, button)
 		end
 		OpenBossOnMap(row, item, item.bossName)
 		return
+	elseif item.kind == "gmat" or item.kind == "gmat_compact" or item.kind == "gzones" or item.kind == "gzone_item" then
+		if ns.ClickGatherDropRow then ns.ClickGatherDropRow(item) end
+		return
 	elseif item.kind == "dung_open" then
 		local hasPin = item.i and item.i ~= 0
 		if hasPin and (IsShiftKeyDown() or IsControlKeyDown()) then
@@ -1507,22 +1725,29 @@ local function OnRowClick(row, button)
 			return
 		end
 		if item.inView then
-			Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+			if ns.ToggleActiveDungeonMap then
+				ns.ToggleActiveDungeonMap()
+			elseif ns.CloseDungeonView then
+				ns.CloseDungeonView()
+			end
 			return
 		end
 		Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 		local fromRef = hasPin and LockIfRefTab(item.i) or false
-		if item.isCurrentInstance and ns.OpenCurrentInstanceMap then
+		if not item.hasMap then
+			if hasPin then ns.ShowPinMap(item.i, true, fromRef) end
+		elseif item.isCurrentInstance and ns.OpenCurrentInstanceMap then
 			ns.BeforeOpenDungeonMap(hasPin and item.i or nil, item.title)
-			if not ns.OpenCurrentInstanceMap() then
-				if not (ns.OpenInstancePin and ns.OpenInstancePin(hasPin and item.i or nil, row, item.title, true)) then
+			if not ns.OpenCurrentInstanceMap(true) then
+				if not (ns.OpenDungeonView and ns.OpenDungeonView(item.instID, item.title, true)) then
 					ns.CancelOpenDungeonMap()
 					if hasPin then ns.ShowPinMap(item.i, true, fromRef) end
 				end
 			end
-		elseif ns.OpenInstancePin then
+		else
 			ns.BeforeOpenDungeonMap(hasPin and item.i or nil, item.title)
-			if not ns.OpenInstancePin(hasPin and item.i or nil, row, item.title, true) then
+			local opened = ns.OpenDungeonView and ns.OpenDungeonView(item.instID, item.title, true)
+			if not opened then
 				ns.CancelOpenDungeonMap()
 				if hasPin then ns.ShowPinMap(item.i, true, fromRef) end
 			end
@@ -1549,7 +1774,7 @@ local function OnRowClick(row, button)
 			ns.OpenQuestDetails(qid, item.i)
 		else
 			local fromRef = LockIfRefTab(target)
-			if ns.CloseDungeonView then ns.CloseDungeonView() end
+			if ns.CloseDungeonView then ns.CloseDungeonView(true) end
 			ns.SetFocusedPin(item.i, true)
 			ns.ShowPinMap(target, true, fromRef)
 			if not ui.found and db.panelTab == "tracker" and qid and ns.QuestInLog(qid) and ns.OpenQuestDetails then
@@ -1577,7 +1802,7 @@ local function OnRowClick(row, button)
 			end
 		elseif not ui.found and db.panelTab == "tracker" and qid and ns.QuestInLog(qid) and ns.OpenQuestDetails then
 			local mapTarget = ns.ActivePinTarget(focusTarget)
-			if ns.CloseDungeonView then ns.CloseDungeonView() end
+			if ns.CloseDungeonView then ns.CloseDungeonView(true) end
 			ns.SetFocusedPin(focusTarget, true)
 			ns.ShowPinMap(mapTarget, true, false)
 			ns.OpenQuestDetails(qid, focusTarget)
@@ -1586,7 +1811,7 @@ local function OnRowClick(row, button)
 			local wasSelected = ns.FocusedPin() == focusTarget
 			local nowExpanded = (item.expanded and not wasSelected) and true or ns.ToggleChainExpanded(item.i, item.expanded)
 			local fromRef = nowExpanded and LockIfRefTab(mapTarget) or false
-			if nowExpanded and ns.CloseDungeonView then ns.CloseDungeonView() end
+			if nowExpanded and ns.CloseDungeonView then ns.CloseDungeonView(true) end
 			ns.SetFocusedPin(focusTarget, true)
 			if nowExpanded then
 				ns.ShowPinMap(mapTarget, true, fromRef)
@@ -1595,7 +1820,7 @@ local function OnRowClick(row, button)
 		else
 			local mapTarget = ns.ActivePinTarget(focusTarget)
 			local fromRef = LockIfRefTab(mapTarget)
-			if ns.CloseDungeonView then ns.CloseDungeonView() end
+			if ns.CloseDungeonView then ns.CloseDungeonView(true) end
 			ns.SetFocusedPin(focusTarget, true)
 			ns.ShowPinMap(mapTarget, true, fromRef)
 		end
@@ -1692,6 +1917,19 @@ MakeRow = function(r)
 
 	row.tick = Tick(row)
 	row.tick.box:SetPoint("LEFT", 4, 0)
+	row.bossRing = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+	row.bossRing:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+	row.bossRing:Hide()
+	row.bossPortBg = row:CreateTexture(nil, "BACKGROUND", nil, 2)
+	row.bossPortBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+	row.bossPortBg:Hide()
+	row.bossPort = row:CreateTexture(nil, "ARTWORK")
+	row.bossPort:SetSize(21, 21)
+	local bpMask = row:CreateMaskTexture()
+	bpMask:SetTexture(ns.BossPortraitMaskFile and ns.BossPortraitMaskFile() or "Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+	bpMask:SetAllPoints(row.bossPort)
+	row.bossPort:AddMaskTexture(bpMask)
+	row.bossPort:Hide()
 	row.icon = row:CreateTexture(nil, "ARTWORK")
 	row.icon:SetSize(15, 15)
 	row.num = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1779,6 +2017,42 @@ MakeRow = function(r)
 	end)
 	cBtn:Hide()
 	row.chainBtn = cBtn
+
+	-- Dedicated 3-sliced brass pill inline 3D boss model toggle button (off by default)
+	local mBtn = CreateFrame("Button", nil, row)
+	mBtn:SetSize(MODEL_BTN_W, 21)
+	mBtn:SetFrameLevel(row:GetFrameLevel() + 2)
+	mBtn:RegisterForClicks("LeftButtonUp", "Button4Up")
+	mBtn.frame = ns.AddBrassPillSlices(mBtn, "BACKGROUND", 11)
+	ns.AddBrassPillSlices(mBtn, "HIGHLIGHT", 11, "ADD", 0.35)
+	mBtn.lbl = mBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	mBtn.lbl:SetPoint("CENTER", 0, 0)
+	mBtn.lbl:SetJustifyH("CENTER")
+	mBtn.lbl:SetWordWrap(false)
+	mBtn:SetScript("OnClick", function(_, button)
+		if button == "Button4" then ns.GoBack(); return end
+		local item = row.item
+		if not (item and item.kind == "boss" and item.modelKey and ns.ToggleBossModel) then return end
+		local nowOpen = ns.ToggleBossModel(item.modelKey)
+		Sound(nowOpen and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+		ns.OnLayerChanged()
+	end)
+	mBtn:SetScript("OnEnter", function(self)
+		local item = row.item
+		if not (item and item.kind == "boss") then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine(item.modelOpen and "Hide 3D Boss Model" or "Show 3D Boss Model", 1, 0.82, 0.2)
+		GameTooltip:AddLine(item.modelOpen and "Click to hide this boss's inline 3D model." or "Click to display this boss's interactive 3D model inside the list.", 0.9, 0.9, 0.9, true)
+		GameTooltip:Show()
+	end)
+	mBtn:SetScript("OnLeave", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	mBtn:SetScript("OnHide", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	mBtn:Hide()
+	row.modelBtn = mBtn
 
 	local gBadge = ns.CreateGroupCountPill(row, 21, 10, "GameFontHighlightSmall", "ANCHOR_RIGHT", true)
 	gBadge:SetFrameLevel(row:GetFrameLevel() + 2)
@@ -2012,6 +2286,8 @@ MakeRow = function(r)
 			GameTooltip:Show()
 		elseif item.kind == "reward" then
 			ShowRewardItemTooltip(self, item)
+		elseif item.kind == "gmat" or item.kind == "gmat_compact" or item.kind == "gzones" or item.kind == "gzone_item" then
+			if ns.ShowGatherDropTooltip then ns.ShowGatherDropTooltip(self, item) end
 		elseif item.kind == "boss_drop" then
 			if item.inView and ns.HighlightDungeonBoss then
 				hoverBossRow, hoverBossName = self, item.bossName
@@ -2043,14 +2319,15 @@ MakeRow = function(r)
 			if item.dropCount and item.dropCount > 0 then
 				GameTooltip:AddLine(("Drop table: %d %s (click +/- pill to %s)"):format(item.dropCount, item.dropCount == 1 and "item" or "items", item.lootExpanded and "collapse" or "expand"), .75, .92, .65)
 			end
+			GameTooltip:AddLine(item.modelOpen and "3D model: shown in list (click Model pill to hide)" or "3D model: click Model pill to show in list", .82, .80, .68)
 			if item.floorNum then
 				if item.numFloors and item.numFloors > 1 then
-					GameTooltip:AddLine(("Floor %d - Click to show on dungeon map"):format(item.floorNum), .5, .85, 1)
+					GameTooltip:AddLine(("Floor %d - Click: show on dungeon map"):format(item.floorNum), .5, .85, 1)
 				else
-					GameTooltip:AddLine("Click to highlight on dungeon map", .5, .85, 1)
+					GameTooltip:AddLine("Click: highlight on dungeon map", .5, .85, 1)
 				end
 			else
-				GameTooltip:AddLine(item.inView and "Position not mapped on floor yet" or "Click to open dungeon map", .7, .7, .7)
+				GameTooltip:AddLine(item.inView and "Click: highlight on dungeon map" or "Click: open dungeon map", .5, .85, 1)
 			end
 			GameTooltip:Show()
 		elseif item.tip then

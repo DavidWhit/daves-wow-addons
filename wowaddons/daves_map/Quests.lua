@@ -5,7 +5,8 @@
 --   * Indexes QuestieDB Forever pins by questID and normalized title, handling multi-ID & multi-part quests.
 --   * Builds clean sequential quest chains (`ns.ChainFor`, `ns.IsChainEdge`), filtering out hub-unlock gates
 --     (quests unlocking 3+ unrelated village/class quests) and opposite-faction twin branches.
---   * Resolves quest XP (live client XP when preloaded, accurate Classic/Forever level formula otherwise),
+--   * Resolves quest XP (live client XP when preloaded, Forever-verified QuestieDB QuestXP with WoW: Forever
+--     50%-floor gray-quest scaling next, and level-based fallback estimate otherwise),
 --     item rewards (`D.rew` + live `questRewards`), chain worthiness (`ns.ChainWorth`), zone storylines,
 --     and dungeon quest summaries (`ns.DungeonQuestEntries`).
 --   * Read getters stay side-effect-free unless `preload == true` (hovered tooltip or single inspected quest).
@@ -35,7 +36,9 @@ local state = {
 	qlogPending = false, qlogDirty = false,
 	liveXP = {}, reqReward = {}, pendReward = {}, mergedRew = {}, reqItem = {}, pendItem = {},
 	chainCache = {}, worthCache = {}, dungQuestSet = nil, dungByNorm = nil,
-	groupQuestCount = {}, groupRefreshQueued = false, questsInited = false,
+	groupQuestCount = {}, groupObserved = {}, groupVisibleExtra = {}, groupVisibleExtraN = 0,
+	groupScanUnits = {}, groupPollSeen = {}, groupWasInGroup = false, groupCacheAt = 0,
+	groupRefreshQueued = false, groupFollowupQueued = false, questsInited = false,
 }
 
 ---------------------------------------------------------------------------
@@ -348,6 +351,68 @@ function ns.QuestPin(q)
 		end
 	end
 	return list[1]
+end
+
+local function ContainsPhrase(hay, needle)
+	if #needle < 3 or #hay < #needle then return false end
+	local s, e = hay:find(needle, 1, true)
+	while s do
+		local prevOk = (s == 1) or (not hay:sub(s - 1, s - 1):match("%w"))
+		local nextOk = (e == #hay) or (not hay:sub(e + 1, e + 1):match("%w"))
+		if prevOk and nextOk then return true end
+		s, e = hay:find(needle, s + 1, true)
+	end
+	return false
+end
+
+-- Compares a QuestieDB objective pin's title against live C_QuestLog.GetQuestObjectives(q) entries.
+-- Returns ("unfinished" | "finished" | "unknown", lowerSrcOrNil). Pure and secret-safe.
+function ns.ObjectivePinLiveState(objPin, liveObjs)
+	local D = ns.DATA
+	local raw = (D and D.title and objPin) and D.title[objPin] or nil
+	if type(raw) ~= "string" or raw == "" then return "unknown", nil end
+	local src = raw:match("%(([^()]+)%)$")
+	local srcLower = src and src:lower():match("^%s*(.-)%s*$") or nil
+	if srcLower == "" then srcLower = nil end
+	if type(liveObjs) ~= "table" or #liveObjs == 0 then
+		return "unknown", srcLower
+	end
+	local base = raw:gsub("%s*%([^()]+%)$", ""):lower():match("^%s*(.-)%s*$") or ""
+	if #base < 3 then return "unknown", srcLower end
+	local exactAny, exactUnfinished = false, false
+	local phraseAny, phraseUnfinished = false, false
+	for _, lo in ipairs(liveObjs) do
+		if type(lo) == "table" and type(lo.text) == "string" and not issecretvalue(lo.text) and lo.text ~= "" then
+			local lt = lo.text:lower()
+			local ltClean = lt:gsub("^%s*%d+%s*/%s*%d+%s*", ""):gsub("%s*:%s*%d+%s*/%s*%d+%s*$", "")
+				:gsub("^%s+", ""):gsub("%s+$", "")
+			local ltCore = ltClean:gsub("%s+%(complete%)$", ""):gsub("%s+slain$", ""):gsub("%s+killed$", "")
+			local exact = ltCore == base or ltClean == base
+				or (#base >= 4 and (ltCore == base .. "s" or ltClean == base .. "s"))
+				or (#ltCore >= 4 and base == ltCore .. "s")
+			local fin = (not issecretvalue(lo.finished)) and (lo.finished == true) or false
+			if exact then
+				exactAny = true
+				if not fin then
+					exactUnfinished = true
+					break
+				end
+			else
+				local hit = ContainsPhrase(ltClean, base)
+					or (#base >= 4 and ContainsPhrase(ltClean, base .. "s"))
+					or (#ltCore >= 3 and ContainsPhrase(base, ltCore))
+				if hit then
+					phraseAny = true
+					if not fin then
+						phraseUnfinished = true
+					end
+				end
+			end
+		end
+	end
+	if exactAny then return exactUnfinished and "unfinished" or "finished", srcLower end
+	if phraseAny then return phraseUnfinished and "unfinished" or "finished", srcLower end
+	return "unknown", srcLower
 end
 
 ---------------------------------------------------------------------------
@@ -1147,6 +1212,27 @@ function ns.PinRewards(i, preload)
 	return merged
 end
 
+local function AdjustForeverQuestXP(baseXP, qLvl, pLvl)
+	-- WoW: Forever gray-quest scaling: 100%, 80%, 60%, 50% floor (matches QuestieDB Forever QuestXP)
+	local mult = 2 * (qLvl - pLvl) + 20
+	if mult < 5 then
+		mult = 5
+	elseif mult > 10 then
+		mult = 10
+	end
+	local xp = baseXP * mult / 10
+	if xp <= 100 then
+		xp = 5 * math.floor((xp + 2) / 5)
+	elseif xp <= 500 then
+		xp = 10 * math.floor((xp + 5) / 10)
+	elseif xp <= 1000 then
+		xp = 25 * math.floor((xp + 12) / 25)
+	else
+		xp = 50 * math.floor((xp + 25) / 50)
+	end
+	return xp
+end
+
 function ns.PinXP(i, preload)
 	local data = ns.DATA
 	if not (data and i) then return 0, true end
@@ -1177,6 +1263,15 @@ function ns.PinXP(i, preload)
 		if cached then return cached, true end
 	end
 
+	local dbXP = data.xp and data.xp[i]
+	if dbXP and dbXP > 0 then
+		local qLvl = (data.xplvl and data.xplvl[i]) or data.lvl[i] or 0
+		if qLvl > 0 then
+			return AdjustForeverQuestXP(dbXP, qLvl, pLvl), true
+		end
+		return dbXP, true
+	end
+
 	local lvl = data.lvl[i] or 0
 	if lvl <= 0 then return 0, false end
 	EnsureDungeonIndex()
@@ -1190,12 +1285,7 @@ function ns.PinXP(i, preload)
 			mult = 0.25
 		end
 	end
-	if pLvl > lvl + 5 then
-		mult = mult * math.max(0.1, 1 - 0.2 * (pLvl - (lvl + 5)))
-	end
-	local raw = base * mult
-	local step = raw >= 200 and 10 or 5
-	return math.max(5, math.floor(raw / step + 0.5) * step), false
+	return math.max(5, AdjustForeverQuestXP(base * mult, lvl, pLvl)), false
 end
 
 function ns.ChainWorth(root, chOpt)
@@ -1395,114 +1485,279 @@ end
 local PARTY_UNITS = { "party1", "party2", "party3", "party4" }
 local RAID_UNITS = {}
 for idx = 1, 40 do RAID_UNITS[idx] = "raid" .. idx end
+local GROUP_CACHE_TTL = 2.5
+local GROUP_EXTRA_MAX = 60
 
-function ns.InvalidateGroupQuestCounts()
-	wipe(state.groupQuestCount)
+local function IsGroupUnitToken(unit)
+	if type(unit) ~= "string" or issecretvalue(unit) then return false end
+	return unit == "player" or unit:match("^party%d+$") ~= nil or unit:match("^raid%d+$") ~= nil
 end
 
--- Total users in the player's current party or raid who have `questID` (0 when solo).
-function ns.GroupQuestCount(questID)
-	if ns.ShowGroupQuestCount and not ns.ShowGroupQuestCount() then return 0 end
-	if not (IsInGroup and IsInGroup()) then return 0 end
-	if issecretvalue(questID) or type(questID) ~= "number" or questID == 0 then return 0 end
-	local cached = state.groupQuestCount[questID]
-	if cached ~= nil then return cached end
+local function CollectGroupUnits(out)
+	wipe(out)
+	local isRaid = (IsInRaid and IsInRaid()) == true
+	local sawSelf, anySecretSelf = false, false
+	if isRaid then
+		local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+		if type(n) == "number" and not issecretvalue(n) then
+			if n > 40 then n = 40 end
+			for idx = 1, n do
+				local u = RAID_UNITS[idx]
+				if not UnitExists or UnitExists(u) then
+					local isSelf = UnitIsUnit and UnitIsUnit(u, "player")
+					if issecretvalue(isSelf) then
+						anySecretSelf = true
+						out[#out + 1] = u
+					elseif isSelf == true then
+						sawSelf = true
+					else
+						out[#out + 1] = u
+					end
+				end
+			end
+		end
+	else
+		for idx = 1, 4 do
+			local u = PARTY_UNITS[idx]
+			if not UnitExists or UnitExists(u) then
+				out[#out + 1] = u
+			end
+		end
+	end
+	return isRaid, sawSelf, anySecretSelf
+end
+
+local function ComputeGroupQuestCount(questID, units, isRaid, sawSelf, anySecretSelf)
 	local total = 0
 	local hasSelf = ns.QuestInLog(questID)
 	if C_QuestLog and C_QuestLog.IsUnitOnQuest then
-		if IsInRaid and IsInRaid() then
-			local n = GetNumGroupMembers and GetNumGroupMembers() or 0
-			local sawSelf = false
-			if type(n) == "number" and not issecretvalue(n) then
-				if n > 40 then n = 40 end
-				for idx = 1, n do
-					local u = RAID_UNITS[idx]
-					local isSelf = UnitIsUnit and UnitIsUnit(u, "player")
-					if not issecretvalue(isSelf) and isSelf == true then
-						sawSelf = true
-					else
-						local on = C_QuestLog.IsUnitOnQuest(u, questID)
-						if not issecretvalue(on) and on == true then
-							total = total + 1
-						end
-					end
-				end
-			end
-			if sawSelf then
-				if hasSelf then total = total + 1 end
-			elseif hasSelf and total < 1 then
-				total = 1
-			end
-		else
-			local n = GetNumSubgroupMembers and GetNumSubgroupMembers() or 0
-			if type(n) == "number" and not issecretvalue(n) then
-				if n > 4 then n = 4 end
-				for idx = 1, n do
-					local on = C_QuestLog.IsUnitOnQuest(PARTY_UNITS[idx], questID)
-					if not issecretvalue(on) and on == true then
-						total = total + 1
-					end
-				end
-			end
-			if hasSelf then
+		if not units then
+			units = state.groupScanUnits
+			isRaid, sawSelf, anySecretSelf = CollectGroupUnits(units)
+		end
+		for idx = 1, #units do
+			local on = C_QuestLog.IsUnitOnQuest(units[idx], questID)
+			if not issecretvalue(on) and on == true then
 				total = total + 1
+			end
+		end
+		if hasSelf then
+			if not isRaid or sawSelf or not anySecretSelf then
+				total = total + 1
+			else
+				local selfOn = C_QuestLog.IsUnitOnQuest("player", questID)
+				if not (not issecretvalue(selfOn) and selfOn == true and total > 0) then
+					total = total + 1
+				end
 			end
 		end
 	elseif hasSelf then
 		total = 1
 	end
+	return total
+end
+
+function ns.InvalidateGroupQuestCounts()
+	wipe(state.groupQuestCount)
+	state.groupCacheAt = 0
+end
+
+-- Total users in the player's current party or raid who have `questID` (0 when solo).
+-- Uses a short read-cache TTL (> 2s poll interval) while `state.groupObserved` tracks last-notified counts.
+function ns.GroupQuestCount(questID)
+	if ns.ShowGroupQuestCount and not ns.ShowGroupQuestCount() then return 0 end
+	if not (IsInGroup and IsInGroup()) then return 0 end
+	if issecretvalue(questID) or type(questID) ~= "number" or questID == 0 then return 0 end
+	local now = GetTime()
+	if now - (state.groupCacheAt or 0) >= GROUP_CACHE_TTL then
+		wipe(state.groupQuestCount)
+		state.groupCacheAt = now
+	end
+	local cached = state.groupQuestCount[questID]
+	if cached ~= nil then return cached end
+	local total = ComputeGroupQuestCount(questID)
 	state.groupQuestCount[questID] = total
+	if WorldMapFrame and WorldMapFrame:IsVisible() and not ns.QuestInLog(questID) then
+		if not state.groupVisibleExtra[questID] then
+			if state.groupVisibleExtraN >= GROUP_EXTRA_MAX then
+				wipe(state.groupVisibleExtra)
+				state.groupVisibleExtraN = 0
+			end
+			state.groupVisibleExtra[questID] = true
+			state.groupVisibleExtraN = state.groupVisibleExtraN + 1
+		end
+		if state.groupWasInGroup and state.groupObserved[questID] == nil then
+			state.groupObserved[questID] = total
+		end
+	end
 	return total
 end
 
 function ns.GroupQuestMembers(questID)
-	local units = {}
-	if ns.ShowGroupQuestCount and not ns.ShowGroupQuestCount() then return units end
-	if not (IsInGroup and IsInGroup()) then return units end
-	if issecretvalue(questID) or type(questID) ~= "number" or questID == 0 then return units end
+	local members = {}
+	if ns.ShowGroupQuestCount and not ns.ShowGroupQuestCount() then return members end
+	if not (IsInGroup and IsInGroup()) then return members end
+	if issecretvalue(questID) or type(questID) ~= "number" or questID == 0 then return members end
 	local hasSelf = ns.QuestInLog(questID)
 	if C_QuestLog and C_QuestLog.IsUnitOnQuest then
-		if IsInRaid and IsInRaid() then
-			local n = GetNumGroupMembers and GetNumGroupMembers() or 0
-			local sawSelf = false
-			if type(n) == "number" and not issecretvalue(n) then
-				if n > 40 then n = 40 end
-				for idx = 1, n do
-					local u = RAID_UNITS[idx]
-					local isSelf = UnitIsUnit and UnitIsUnit(u, "player")
-					if not issecretvalue(isSelf) and isSelf == true then
-						sawSelf = true
-					else
-						local on = C_QuestLog.IsUnitOnQuest(u, questID)
-						if not issecretvalue(on) and on == true then
-							units[#units + 1] = u
-						end
-					end
-				end
+		local units = state.groupScanUnits
+		local isRaid, sawSelf, anySecretSelf = CollectGroupUnits(units)
+		for idx = 1, #units do
+			local u = units[idx]
+			local on = C_QuestLog.IsUnitOnQuest(u, questID)
+			if not issecretvalue(on) and on == true then
+				members[#members + 1] = u
 			end
-			if (sawSelf and hasSelf) or (not sawSelf and hasSelf and #units == 0) then
-				table.insert(units, 1, "player")
-			end
-		else
-			if hasSelf then
-				units[1] = "player"
-			end
-			local n = GetNumSubgroupMembers and GetNumSubgroupMembers() or 0
-			if type(n) == "number" and not issecretvalue(n) then
-				if n > 4 then n = 4 end
-				for idx = 1, n do
-					local u = PARTY_UNITS[idx]
-					local on = C_QuestLog.IsUnitOnQuest(u, questID)
-					if not issecretvalue(on) and on == true then
-						units[#units + 1] = u
-					end
+		end
+		if hasSelf then
+			if not isRaid or sawSelf or not anySecretSelf then
+				table.insert(members, 1, "player")
+			else
+				local selfOn = C_QuestLog.IsUnitOnQuest("player", questID)
+				if not (not issecretvalue(selfOn) and selfOn == true and #members > 0) then
+					table.insert(members, 1, "player")
 				end
 			end
 		end
 	elseif hasSelf then
-		units[1] = "player"
+		members[1] = "player"
 	end
-	return units
+	return members
+end
+
+-- Periodic lightweight check called while grouped (and from debounced group events) so silent
+-- server party-quest syncs update badges without rebuilding UI when counts are unchanged.
+function ns.PollGroupQuestChanges()
+	if ns.ShowGroupQuestCount and not ns.ShowGroupQuestCount() then return end
+	local inGroup = (IsInGroup and IsInGroup()) == true
+	if not inGroup then
+		local hadGroup = state.groupWasInGroup
+		state.groupWasInGroup = false
+		if state.groupCacheAt ~= 0 or next(state.groupQuestCount) ~= nil then
+			wipe(state.groupQuestCount)
+			state.groupCacheAt = 0
+		end
+		if next(state.groupObserved) ~= nil then
+			wipe(state.groupObserved)
+		end
+		if state.groupVisibleExtraN > 0 then
+			wipe(state.groupVisibleExtra)
+			state.groupVisibleExtraN = 0
+		end
+		if hadGroup then
+			if ns.OnGroupQuestsChanged then ns.OnGroupQuestsChanged() end
+			if ns.RefreshQuestDetails then ns.RefreshQuestDetails(false) end
+			if ns.OnLayerChanged then ns.OnLayerChanged() end
+		end
+		return
+	end
+	local changed = false
+	if not state.groupWasInGroup then
+		state.groupWasInGroup = true
+		changed = true
+	end
+	local units = state.groupScanUnits
+	local isRaid, sawSelf, anySecretSelf = CollectGroupUnits(units)
+	local seen = state.groupPollSeen
+	wipe(seen)
+	local nEntries = ns.NumQuestLogEntries and ns.NumQuestLogEntries() or 0
+	if type(nEntries) == "number" and not issecretvalue(nEntries) then
+		for idx = 1, nEntries do
+			local info = ns.QuestInfo and ns.QuestInfo(idx)
+			if info and not info.isHeader and not info.isHidden then
+				local q = info.questID
+				if not issecretvalue(q) and type(q) == "number" and q ~= 0 and not seen[q] then
+					seen[q] = true
+					local live = ComputeGroupQuestCount(q, units, isRaid, sawSelf, anySecretSelf)
+					state.groupQuestCount[q] = live
+					if state.groupObserved[q] ~= live then
+						state.groupObserved[q] = live
+						changed = true
+					end
+				end
+			end
+		end
+	end
+	if WorldMapFrame and WorldMapFrame:IsVisible() then
+		for q in pairs(state.groupVisibleExtra) do
+			if not seen[q] then
+				seen[q] = true
+				local live = ComputeGroupQuestCount(q, units, isRaid, sawSelf, anySecretSelf)
+				state.groupQuestCount[q] = live
+				if state.groupObserved[q] ~= live then
+					state.groupObserved[q] = live
+					changed = true
+				end
+			end
+		end
+	elseif state.groupVisibleExtraN > 0 then
+		wipe(state.groupVisibleExtra)
+		state.groupVisibleExtraN = 0
+	end
+	for q in pairs(state.groupQuestCount) do
+		if not seen[q] then state.groupQuestCount[q] = nil end
+	end
+	for q in pairs(state.groupObserved) do
+		if not seen[q] then state.groupObserved[q] = nil end
+	end
+	state.groupCacheAt = GetTime()
+	if changed then
+		if ns.OnGroupQuestsChanged then ns.OnGroupQuestsChanged() end
+		if ns.RefreshQuestDetails then ns.RefreshQuestDetails(false) end
+		if ns.OnLayerChanged then ns.OnLayerChanged() end
+	end
+end
+
+function ns.ReportGroupQuests()
+	local inGroup = (IsInGroup and IsInGroup()) == true
+	local inRaid = (IsInRaid and IsInRaid()) == true
+	local subN = GetNumSubgroupMembers and GetNumSubgroupMembers() or 0
+	local grpN = GetNumGroupMembers and GetNumGroupMembers() or 0
+	local showOn = (not ns.ShowGroupQuestCount or ns.ShowGroupQuestCount()) == true
+	local subStr = issecretvalue(subN) and "secret" or tostring(subN)
+	local grpStr = issecretvalue(grpN) and "secret" or tostring(grpN)
+	ns.Print(("Group quest diag: show=%s, inGroup=%s, inRaid=%s, subgroup=%s, group=%s"):format(
+		tostring(showOn), tostring(inGroup), tostring(inRaid), subStr, grpStr))
+	if not inGroup then return end
+	local roster = {}
+	local units = {}
+	local _, sawSelf, anySecretSelf = CollectGroupUnits(units)
+	for _, u in ipairs(units) do
+		local name = UnitName and UnitName(u)
+		name = (type(name) == "string" and not issecretvalue(name) and name ~= "") and name or "?"
+		local conn = UnitIsConnected and UnitIsConnected(u)
+		local vis = UnitIsVisible and UnitIsVisible(u)
+		roster[#roster + 1] = ("%s=%s(conn=%s,vis=%s)"):format(
+			u, name,
+			issecretvalue(conn) and "secret" or tostring(conn == true),
+			issecretvalue(vis) and "secret" or tostring(vis == true))
+	end
+	ns.Print("  members: " .. (#roster > 0 and table.concat(roster, ", ") or "(none)"))
+	local nEntries = ns.NumQuestLogEntries and ns.NumQuestLogEntries() or 0
+	if type(nEntries) ~= "number" or issecretvalue(nEntries) then return end
+	for idx = 1, nEntries do
+		local info = ns.QuestInfo and ns.QuestInfo(idx)
+		if info and not info.isHeader and not info.isHidden then
+			local q = info.questID
+			if not issecretvalue(q) and type(q) == "number" and q ~= 0 then
+				local title = (type(info.title) == "string" and not issecretvalue(info.title) and info.title ~= "")
+					and info.title or "?"
+				local onList = {}
+				for _, u in ipairs(units) do
+					local on = C_QuestLog and C_QuestLog.IsUnitOnQuest and C_QuestLog.IsUnitOnQuest(u, q)
+					if issecretvalue(on) then
+						onList[#onList + 1] = u .. "=secret"
+					elseif on == true then
+						onList[#onList + 1] = u .. "=YES"
+					end
+				end
+				local total = ComputeGroupQuestCount(q, units, inRaid, sawSelf, anySecretSelf)
+				ns.Print(("  #%d %s -> total=%d (%s)"):format(
+					q, title, total,
+					#onList > 0 and table.concat(onList, ", ") or "no party matches from IsUnitOnQuest"))
+			end
+		end
+	end
 end
 
 function ns.GroupQuestCountForPin(pin, fallbackQid)
@@ -1555,38 +1810,105 @@ function ns.InitQuests()
 	ns.events:RegisterEvent("PLAYER_LEVEL_UP")
 	ns.events:RegisterEvent("GROUP_ROSTER_UPDATE")
 	ns.events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
+	ns.events:RegisterEvent("PARTY_MEMBER_ENABLE")
+	ns.events:RegisterEvent("PARTY_MEMBER_DISABLE")
+	ns.events:RegisterEvent("UNIT_CONNECTION")
+	ns.events:RegisterEvent("UNIT_PHASE")
+	ns.events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 end
 
 function ns.RefreshGroupQuestCounts()
 	wipe(state.groupQuestCount)
+	wipe(state.groupObserved)
+	wipe(state.groupVisibleExtra)
+	state.groupVisibleExtraN = 0
+	state.groupCacheAt = 0
+	local active = (not ns.ShowGroupQuestCount or ns.ShowGroupQuestCount()) and (IsInGroup and IsInGroup()) == true
+	state.groupWasInGroup = active
+	if active then
+		local units = state.groupScanUnits
+		local isRaid, sawSelf, anySecretSelf = CollectGroupUnits(units)
+		local nEntries = ns.NumQuestLogEntries and ns.NumQuestLogEntries() or 0
+		if type(nEntries) == "number" and not issecretvalue(nEntries) then
+			for idx = 1, nEntries do
+				local info = ns.QuestInfo and ns.QuestInfo(idx)
+				if info and not info.isHeader and not info.isHidden then
+					local q = info.questID
+					if not issecretvalue(q) and type(q) == "number" and q ~= 0 and state.groupObserved[q] == nil then
+						local live = ComputeGroupQuestCount(q, units, isRaid, sawSelf, anySecretSelf)
+						state.groupQuestCount[q] = live
+						state.groupObserved[q] = live
+					end
+				end
+			end
+		end
+		state.groupCacheAt = GetTime()
+	end
 	if ns.OnGroupQuestsChanged then ns.OnGroupQuestsChanged() end
+	if ns.RefreshQuestDetails then ns.RefreshQuestDetails(false) end
 	if ns.OnLayerChanged then ns.OnLayerChanged() end
 end
 
-local function QueueGroupQuestRefresh()
-	wipe(state.groupQuestCount)
+local function QueueGroupQuestRefresh(withFollowup)
 	if ns.ShowGroupQuestCount and not ns.ShowGroupQuestCount() then return end
-	if state.groupRefreshQueued then return end
-	state.groupRefreshQueued = true
-	C_Timer.After(0.15, function()
-		state.groupRefreshQueued = false
-		ns.RefreshGroupQuestCounts()
-	end)
+	if not state.groupRefreshQueued then
+		state.groupRefreshQueued = true
+		C_Timer.After(0.15, function()
+			state.groupRefreshQueued = false
+			ns.PollGroupQuestChanges()
+		end)
+	end
+	if withFollowup and not state.groupFollowupQueued then
+		state.groupFollowupQueued = true
+		C_Timer.After(1.5, function()
+			state.groupFollowupQueued = false
+			if IsInGroup and IsInGroup() then
+				ns.PollGroupQuestChanges()
+			end
+		end)
+	end
 end
 
 function ns:GROUP_ROSTER_UPDATE()
-	QueueGroupQuestRefresh()
+	QueueGroupQuestRefresh(true)
 end
 
-function ns:UNIT_QUEST_LOG_CHANGED()
+function ns:PARTY_MEMBER_ENABLE()
+	QueueGroupQuestRefresh(true)
+end
+
+function ns:PARTY_MEMBER_DISABLE()
+	QueueGroupQuestRefresh(false)
+end
+
+function ns:UNIT_CONNECTION(unit)
 	if not (IsInGroup and IsInGroup()) then return end
-	QueueGroupQuestRefresh()
+	if unit ~= nil and not IsGroupUnitToken(unit) then return end
+	QueueGroupQuestRefresh(true)
+end
+
+function ns:UNIT_PHASE(unit)
+	if not (IsInGroup and IsInGroup()) then return end
+	if unit ~= nil and not IsGroupUnitToken(unit) then return end
+	QueueGroupQuestRefresh(true)
+end
+
+function ns:ZONE_CHANGED_NEW_AREA()
+	if not (IsInGroup and IsInGroup()) then return end
+	QueueGroupQuestRefresh(true)
+end
+
+function ns:UNIT_QUEST_LOG_CHANGED(unit)
+	if not (IsInGroup and IsInGroup()) then return end
+	if unit ~= nil and not IsGroupUnitToken(unit) then return end
+	QueueGroupQuestRefresh(false)
 end
 
 local function ResetCharCompletionCache()
 	wipe(state.done)
 	wipe(state.worthCache)
 	wipe(state.groupQuestCount)
+	state.groupCacheAt = 0
 	state.inLogStale = true
 	if (not ns.ShowGroupQuestCount or ns.ShowGroupQuestCount()) and IsInGroup and IsInGroup() and ns.OnGroupQuestsChanged then
 		ns.OnGroupQuestsChanged()
@@ -1602,9 +1924,13 @@ end
 
 function ns:PLAYER_ENTERING_WORLD()
 	if ns.OnInstanceChanged then ns.OnInstanceChanged() end
+	if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
 	ResetCharCompletionCache()
 	-- Re-sync shortly after login/loading screen in case the server's per-character quest bitset finishes hydrating late.
-	C_Timer.After(1.5, ResetCharCompletionCache)
+	C_Timer.After(1.5, function()
+		ResetCharCompletionCache()
+		if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
+	end)
 end
 
 local function QueueItemDisplayRefresh()
@@ -1676,6 +2002,7 @@ function ns:QUEST_LOG_UPDATE()
 	wipe(state.done)
 	wipe(state.worthCache)
 	wipe(state.groupQuestCount)
+	state.groupCacheAt = 0
 	if WorldMapFrame and WorldMapFrame:IsVisible() then
 		if not state.qlogPending then
 			state.qlogPending = true

@@ -1,6 +1,6 @@
 -- daves_map / Tooltip.lua
--- Rich map pin tooltip (`ns.ShowTooltip`), top-center Zone Level & Coordinates Banner, clickable
--- Reference Layer HUD pill (`ns.UpdateMapBanner`), and unmapped-quest HUD veil (`ns.ShowUnmappedQuestFallback`).
+-- Rich map pin tooltip (`ns.ShowTooltip`), bottom-center minimizable Zone Level, Coordinates &
+-- Gathering Materials banner (`ns.UpdateMapBanner`), and unmapped-quest HUD veil (`ns.ShowUnmappedQuestFallback`).
 
 local _, ns = ...
 
@@ -14,8 +14,18 @@ local state = {
 	tipLocked = nil,
 	tipTrackedQ = nil,
 	banner = nil,
+	bannerMin = nil,
 	bannerAt = nil,
 	bannerLine = nil,
+	bannerHeaderW = 0,
+	bannerGatherKey = nil,
+	bannerGatherW = 0,
+	bannerGatherH = 0,
+	bannerAppliedW = nil,
+	bannerAppliedH = nil,
+	playerProfs = nil,
+	profMask = nil,
+	gatherIcons = {},
 	mapByName = nil,
 	veil = nil,
 	toldNoMap = {},
@@ -197,27 +207,540 @@ function ns.ShowTooltip(owner, i)
 end
 
 ---------------------------------------------------------------------------
--- Top-Center Zone Banner & Active Reference Layer HUD Pill
+-- Bottom-Center Minimizable Zone Banner, Coordinates & Gathering Materials
 ---------------------------------------------------------------------------
+local GATHER_SPEC = {
+	m = { spell = 2575, fallback = 136248, skillID = 186, bit = 1, color = "ffe6b36a", label = "Ore" },
+	h = { spell = 2366, fallback = 136246, skillID = 182, bit = 2, color = "ff78d97c", label = "Herbs" },
+	s = { spell = 8613, fallback = 134366, skillID = 393, bit = 4, color = "ffd99b66", label = "Skin" },
+	f = { spell = 7620, fallback = 136245, skillID = 356, bit = 8, color = "ff70c4f0", label = "Fish" },
+}
+local SKILL_TO_GATHER = { [186] = "m", [182] = "h", [393] = "s", [356] = "f" }
+local GATHER_KEYS = { "m", "h", "s", "f" }
+local TBL_TOP_Y = 22
+local TBL_HDR_H = 17
+local TBL_BODY_TOP_PAD = 4
+local TBL_BODY_BOT_PAD = 5
+local TBL_BODY_Y = TBL_TOP_Y + TBL_HDR_H + 1 + TBL_BODY_TOP_PAD
+local COL_PAD_X = 7
+local COL_MIN_TEXT_W = 52
+
+local function GatherIconMarkup(key)
+	local cached = state.gatherIcons[key]
+	if cached then return cached end
+	local spec = GATHER_SPEC[key]
+	local tex = nil
+	if C_Spell and C_Spell.GetSpellTexture then
+		local ok, t = pcall(C_Spell.GetSpellTexture, spec.spell)
+		if ok and t and not issecretvalue(t) then tex = t end
+	end
+	local markup = ("|T%s:11:11:0:0:64:64:5:59:5:59|t"):format(tostring(tex or spec.fallback))
+	state.gatherIcons[key] = markup
+	return markup
+end
+
+local function PlayerGatherProfessions()
+	if state.playerProfs then return state.playerProfs, state.profMask end
+	local profs = { m = false, h = false, s = false, f = false }
+	if GetProfessions and GetProfessionInfo then
+		local p1, p2, arch, fish, cook, firstAid = GetProfessions()
+		if fish and not issecretvalue(fish) then profs.f = true end
+		local slots = { p1, p2, arch, fish, cook, firstAid }
+		for i = 1, 6 do
+			local idx = slots[i]
+			if idx and not issecretvalue(idx) then
+				local _, _, _, _, _, _, skillLine = GetProfessionInfo(idx)
+				if type(skillLine) == "number" and not issecretvalue(skillLine) then
+					local gk = SKILL_TO_GATHER[skillLine]
+					if gk then profs[gk] = true end
+				end
+			end
+		end
+	end
+	if C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID then
+		for i = 1, #GATHER_KEYS do
+			local k = GATHER_KEYS[i]
+			if not profs[k] then
+				local ok, sInfo = pcall(C_SkillInfo.GetSkillLineInfoByID, GATHER_SPEC[k].skillID)
+				if ok and type(sInfo) == "table" and not issecretvalue(sInfo) then
+					local mr = sInfo.maxRank
+					if type(mr) == "number" and not issecretvalue(mr) and mr > 0 then
+						profs[k] = true
+					end
+				end
+			end
+		end
+	end
+	local mask = 0
+	for i = 1, #GATHER_KEYS do
+		local k = GATHER_KEYS[i]
+		if profs[k] then mask = mask + GATHER_SPEC[k].bit end
+	end
+	state.playerProfs, state.profMask = profs, mask
+	return profs, mask
+end
+
+function ns.InvalidateMapBanner()
+	state.bannerGatherKey = nil
+	state.bannerLine = nil
+	state.bannerAt = nil
+	state.bannerAppliedW = nil
+	state.bannerAppliedH = nil
+	if WorldMapFrame and WorldMapFrame:IsVisible() then
+		local inDung = ns.IsDungeonViewShown and ns.IsDungeonViewShown() == true or false
+		ns.UpdateMapBanner(inDung)
+	end
+end
+
+function ns.RefreshBannerProfessions()
+	state.playerProfs = nil
+	state.profMask = nil
+	ns.InvalidateMapBanner()
+end
+
+local function FormatGatherHeader(key)
+	local spec = GATHER_SPEC[key]
+	return ("%s |c%s%s|r"):format(GatherIconMarkup(key), spec.color, spec.label)
+end
+
+local function SafeWidth(fs)
+	local w = fs and fs:GetStringWidth()
+	return (type(w) == "number" and not issecretvalue(w)) and w or 0
+end
+
+local function SafeHeight(fs)
+	local h = fs and fs:GetStringHeight()
+	return (type(h) == "number" and not issecretvalue(h)) and h or 12
+end
+
+local function BannerFrameLevel()
+	return WorldMapFrame:GetPinFrameLevelsManager():GetValidFrameLevel("PIN_FRAME_LEVEL_TOPMOST") + 6
+end
+
+local function SetBannerMinimized(minimized)
+	if not ns.db then return end
+	ns.db.mapBannerMinimized = minimized == true
+	if ns.Sound then
+		ns.Sound(minimized and "IG_MAINMENU_OPTION_CHECKBOX_OFF" or "IG_MAINMENU_OPTION_CHECKBOX_ON")
+	end
+	ns.InvalidateMapBanner()
+end
+
 local function EnsureBanner()
 	if state.banner then return state.banner end
 	local b = CreateFrame("Frame", nil, WorldMapFrame.ScrollContainer, "BackdropTemplate")
 	b:SetHeight(22)
-	b:SetPoint("TOP", 0, -8)
-	b:SetFrameLevel(WorldMapFrame:GetPinFrameLevelsManager():GetValidFrameLevel("PIN_FRAME_LEVEL_TOPMOST") + 6)
+	b:SetPoint("BOTTOM", 0, 8)
+	b:SetFrameLevel(BannerFrameLevel())
 	b:EnableMouse(false)
 	b:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
 	b:SetBackdropColor(0.05, 0.05, 0.07, 0.86)
 	b:SetBackdropBorderColor(0.62, 0.48, 0.25, 0.85)
 	b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	b.text:SetPoint("CENTER", 0, 0)
+	b.text:SetPoint("TOP", 0, -5)
+	b.text:SetWordWrap(false)
+
+	local minBtn = CreateFrame("Button", nil, b)
+	minBtn:SetSize(18, 18)
+	minBtn:SetPoint("TOPRIGHT", -3, -2)
+	minBtn:SetFrameLevel(b:GetFrameLevel() + 1)
+	minBtn:SetHitRectInsets(-2, -2, -2, -2)
+	minBtn:RegisterForClicks("LeftButtonUp")
+	local mIcon = minBtn:CreateTexture(nil, "ARTWORK")
+	mIcon:SetSize(12, 12)
+	mIcon:SetPoint("CENTER")
+	mIcon:SetTexture(ns.MEDIA .. "minus")
+	mIcon:SetAlpha(0.78)
+	local mHl = minBtn:CreateTexture(nil, "HIGHLIGHT")
+	mHl:SetSize(12, 12)
+	mHl:SetPoint("CENTER")
+	mHl:SetTexture(ns.MEDIA .. "minus")
+	mHl:SetBlendMode("ADD")
+	mHl:SetAlpha(0.45)
+	minBtn:SetScript("OnClick", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+		SetBannerMinimized(true)
+	end)
+	minBtn:SetScript("OnEnter", function(self)
+		mIcon:SetAlpha(1)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:AddLine("Minimize Map Info", 1, 0.82, 0.2)
+		GameTooltip:AddLine("Collapse zone coordinates and gathering materials into a compact bottom button.", 0.9, 0.9, 0.9, true)
+		GameTooltip:Show()
+	end)
+	minBtn:SetScript("OnLeave", function(self)
+		mIcon:SetAlpha(0.78)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	minBtn:SetScript("OnHide", function(self)
+		mIcon:SetAlpha(0.78)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	b.minBtn = minBtn
+
+	b.div = b:CreateTexture(nil, "ARTWORK", nil, 0)
+	b.div:SetColorTexture(0.62, 0.48, 0.25, 0.45)
+	b.div:SetHeight(1)
+	b.div:SetPoint("TOPLEFT", 1, -21)
+	b.div:SetPoint("TOPRIGHT", -1, -21)
+	b.div:Hide()
+
+	b.tblHdrBg = b:CreateTexture(nil, "ARTWORK", nil, -2)
+	b.tblHdrBg:SetColorTexture(0.10, 0.09, 0.08, 0.72)
+	b.tblHdrBg:SetHeight(TBL_HDR_H)
+	b.tblHdrBg:SetPoint("TOPLEFT", 1, -TBL_TOP_Y)
+	b.tblHdrBg:SetPoint("TOPRIGHT", -1, -TBL_TOP_Y)
+	b.tblHdrBg:Hide()
+
+	b.tblHdrDiv = b:CreateTexture(nil, "ARTWORK", nil, 0)
+	b.tblHdrDiv:SetColorTexture(0.62, 0.48, 0.25, 0.30)
+	b.tblHdrDiv:SetHeight(1)
+	b.tblHdrDiv:SetPoint("TOPLEFT", 1, -(TBL_TOP_Y + TBL_HDR_H))
+	b.tblHdrDiv:SetPoint("TOPRIGHT", -1, -(TBL_TOP_Y + TBL_HDR_H))
+	b.tblHdrDiv:Hide()
+
+	b.gatherCols = {}
+	for k = 1, 4 do
+		local hdr = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		hdr:SetJustifyH("LEFT")
+		hdr:SetJustifyV("MIDDLE")
+		hdr:SetWordWrap(false)
+		hdr:Hide()
+		local val = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		val:SetJustifyH("LEFT")
+		val:SetJustifyV("TOP")
+		val:SetWordWrap(true)
+		val:SetSpacing(1)
+		val:Hide()
+		b.gatherCols[k] = { hdr = hdr, val = val }
+	end
+	b.gatherVDivs = {}
+	for k = 1, 3 do
+		local v = b:CreateTexture(nil, "ARTWORK", nil, 0)
+		v:SetColorTexture(0.62, 0.48, 0.25, 0.26)
+		v:SetWidth(1)
+		v:Hide()
+		b.gatherVDivs[k] = v
+	end
 	state.banner = b
 	return b
+end
+
+local function EnsureBannerMin()
+	if state.bannerMin then return state.bannerMin end
+	local btn = CreateFrame("Button", nil, WorldMapFrame.ScrollContainer)
+	btn:SetSize(84, 20)
+	btn:SetPoint("BOTTOM", 0, 6)
+	btn:SetFrameLevel(BannerFrameLevel())
+	btn:RegisterForClicks("LeftButtonUp")
+	if ns.AddBrassPillSlices then
+		ns.AddBrassPillSlices(btn, "BACKGROUND", 10)
+		ns.AddBrassPillSlices(btn, "HIGHLIGHT", 10, "ADD", 0.35)
+	end
+	local icon = btn:CreateTexture(nil, "ARTWORK")
+	icon:SetSize(11, 11)
+	icon:SetPoint("LEFT", 8, 0)
+	icon:SetTexture(ns.MEDIA .. "plus")
+	icon:SetAlpha(0.9)
+	local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	lbl:SetPoint("LEFT", icon, "RIGHT", 4, 0)
+	lbl:SetWordWrap(false)
+	lbl:SetText("|cffe8d8a8Map Info|r")
+	btn.lbl = lbl
+	btn:Show()
+	btn:SetWidth(math.max(78, math.ceil(SafeWidth(lbl) + 30)))
+	btn:SetScript("OnClick", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+		SetBannerMinimized(false)
+	end)
+	btn:SetScript("OnEnter", function(self)
+		icon:SetAlpha(1)
+		lbl:SetText("|cffffd200Map Info|r")
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:AddLine("Expand Map Info", 1, 0.82, 0.2)
+		GameTooltip:AddLine("Show zone level range, coordinates, and gathering materials.", 0.9, 0.9, 0.9, true)
+		GameTooltip:Show()
+	end)
+	btn:SetScript("OnLeave", function(self)
+		icon:SetAlpha(0.9)
+		lbl:SetText("|cffe8d8a8Map Info|r")
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	btn:SetScript("OnHide", function(self)
+		icon:SetAlpha(0.9)
+		lbl:SetText("|cffe8d8a8Map Info|r")
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	state.bannerMin = btn
+	return btn
+end
+
+local function HideGatherTable(b)
+	b.div:Hide()
+	b.tblHdrBg:Hide()
+	b.tblHdrDiv:Hide()
+	for k = 1, 4 do
+		local col = b.gatherCols[k]
+		col.hdr:Hide()
+		col.val:Hide()
+	end
+	for k = 1, 3 do
+		b.gatherVDivs[k]:Hide()
+	end
+end
+
+local function AllocateColumnWidths(cols, maxBannerW, headerBucket)
+	local n = #cols
+	local usableMax = math.max(n * 32, maxBannerW - 2 - (n - 1))
+	local minW, idealW = {}, {}
+	local sumMin, sumIdeal = 0, 0
+	local widestIdx, widestVal = 1, -1
+	for c = 1, n do
+		local col = cols[c]
+		local mw = math.ceil(math.max(col.hdrW + 2, COL_MIN_TEXT_W)) + COL_PAD_X * 2
+		local iw = math.max(mw, math.ceil(col.valW) + COL_PAD_X * 2 + 4)
+		minW[c] = mw
+		idealW[c] = iw
+		sumMin = sumMin + mw
+		sumIdeal = sumIdeal + iw
+		if col.valW > widestVal then
+			widestVal = col.valW
+			widestIdx = c
+		end
+	end
+	if sumMin > usableMax then
+		local scale = usableMax / sumMin
+		local newSum = 0
+		for c = 1, n do
+			minW[c] = math.max(24, math.floor(minW[c] * scale))
+			if idealW[c] < minW[c] then idealW[c] = minW[c] end
+			newSum = newSum + minW[c]
+		end
+		if newSum > usableMax then
+			local excess = newSum - usableMax
+			for c = 1, n do
+				local take = math.min(excess, math.max(0, minW[c] - 24))
+				minW[c] = minW[c] - take
+				excess = excess - take
+				if excess <= 0 then break end
+			end
+		end
+	end
+
+	local natTableW = sumIdeal + (n - 1) + 2
+	local colW = {}
+	if natTableW <= maxBannerW then
+		local finalW = math.min(maxBannerW, math.max(headerBucket, natTableW))
+		local usable = finalW - 2 - (n - 1)
+		local slack = usable - sumIdeal
+		local addEach = slack > 0 and math.floor(slack / n) or 0
+		local addRem = slack > 0 and (slack - addEach * n) or 0
+		for c = 1, n do
+			colW[c] = idealW[c] + addEach
+		end
+		if addRem > 0 then
+			colW[widestIdx] = colW[widestIdx] + addRem
+		end
+		return colW, finalW
+	end
+
+	-- Water-filling proportional allocation so wrapping columns equalize line height
+	local usable = usableMax
+	local locked = {}
+	local rem = usable
+	local freeCount = n
+	while freeCount > 0 do
+		local textRem = math.max(0, rem - freeCount * (COL_PAD_X * 2))
+		local vTot = 0
+		for c = 1, n do
+			if not locked[c] then
+				vTot = vTot + math.max(1, cols[c].valW)
+			end
+		end
+		local lockedMin = false
+		for c = 1, n do
+			if not locked[c] then
+				local share = COL_PAD_X * 2 + textRem * (math.max(1, cols[c].valW) / vTot)
+				if share < minW[c] then
+					locked[c] = true
+					colW[c] = minW[c]
+					rem = rem - minW[c]
+					freeCount = freeCount - 1
+					lockedMin = true
+				end
+			end
+		end
+		if not lockedMin then
+			local lockedIdeal = false
+			for c = 1, n do
+				if not locked[c] then
+					local share = COL_PAD_X * 2 + textRem * (math.max(1, cols[c].valW) / vTot)
+					if share >= idealW[c] then
+						locked[c] = true
+						colW[c] = idealW[c]
+						rem = rem - idealW[c]
+						freeCount = freeCount - 1
+						lockedIdeal = true
+					end
+				end
+			end
+			if not lockedIdeal then
+				local assigned = 0
+				local lastFree = nil
+				for c = 1, n do
+					if not locked[c] then lastFree = c end
+				end
+				for c = 1, n do
+					if not locked[c] then
+						local w
+						if c == lastFree then
+							w = math.max(minW[c], rem - assigned)
+						else
+							local share = COL_PAD_X * 2 + textRem * (math.max(1, cols[c].valW) / vTot)
+							w = math.max(minW[c], math.min(idealW[c], math.floor(share)))
+						end
+						colW[c] = w
+						assigned = assigned + w
+					end
+				end
+				break
+			end
+		end
+	end
+
+	local sumW = 0
+	for c = 1, n do
+		sumW = sumW + (colW[c] or minW[c])
+	end
+	local diff = usable - sumW
+	if diff ~= 0 then
+		colW[widestIdx] = math.max(24, (colW[widestIdx] or minW[widestIdx]) + diff)
+	end
+	return colW, maxBannerW
+end
+
+local function LayoutBannerGather(b, zMap, info, maxBannerW, headerBucket)
+	local D = ns.DATA
+	local showGather = ns.db and ns.db.mapBannerGather ~= false
+	local myProfOnly = ns.db and ns.db.mapBannerMyProfOnly == true
+	local profs, profMask
+	if showGather and myProfOnly then
+		profs, profMask = PlayerGatherProfessions()
+	else
+		profMask = -1
+	end
+	local gKey = ("%s:%d:%d:%d:%d"):format(
+		tostring(zMap or 0), showGather and 1 or 0, profMask, maxBannerW, headerBucket)
+	if gKey == state.bannerGatherKey then
+		return
+	end
+	state.bannerGatherKey = gKey
+
+	local gRec = (showGather and D and D.gather and info and info.mapType and info.mapType >= Enum.UIMapType.Zone)
+		and D.gather[zMap] or nil
+	local cols = {}
+	if gRec then
+		for i = 1, #GATHER_KEYS do
+			local k = GATHER_KEYS[i]
+			local txt = gRec[k]
+			if type(txt) == "string" and txt ~= "" and (not myProfOnly or (profs and profs[k])) then
+				local idx = #cols + 1
+				local slot = b.gatherCols[idx]
+				local hdrTxt = FormatGatherHeader(k)
+				local valTxt = "|cffd8dde6" .. txt .. "|r"
+				slot.hdr:Show()
+				slot.hdr:SetWidth(0)
+				slot.hdr:SetHeight(TBL_HDR_H)
+				slot.hdr:SetText(hdrTxt)
+				slot.val:Show()
+				slot.val:SetWidth(0)
+				slot.val:SetHeight(0)
+				slot.val:SetText(valTxt)
+				cols[idx] = {
+					hdrTxt = hdrTxt,
+					valTxt = valTxt,
+					hdrW = SafeWidth(slot.hdr),
+					valW = SafeWidth(slot.val),
+				}
+			end
+		end
+	end
+
+	local nCols = #cols
+	if nCols == 0 then
+		HideGatherTable(b)
+		state.bannerGatherW = 0
+		state.bannerGatherH = 22
+		return
+	end
+
+	local colW, finalW = AllocateColumnWidths(cols, maxBannerW, headerBucket)
+	local x = 1
+	local maxBodyH = 12
+	for c = 1, 4 do
+		local slot = b.gatherCols[c]
+		if c <= nCols then
+			local w = colW[c]
+			local textW = math.max(16, w - COL_PAD_X * 2)
+			slot.hdr:ClearAllPoints()
+			slot.hdr:SetPoint("TOPLEFT", b, "TOPLEFT", x + COL_PAD_X, -TBL_TOP_Y)
+			slot.hdr:SetSize(textW, TBL_HDR_H)
+			slot.hdr:SetText(cols[c].hdrTxt)
+			slot.hdr:Show()
+
+			slot.val:ClearAllPoints()
+			slot.val:SetPoint("TOPLEFT", b, "TOPLEFT", x + COL_PAD_X, -TBL_BODY_Y)
+			slot.val:SetWidth(textW)
+			slot.val:SetHeight(0)
+			slot.val:SetText(cols[c].valTxt)
+			slot.val:Show()
+			local lh = math.max(12, math.ceil(SafeHeight(slot.val)))
+			if lh > maxBodyH then maxBodyH = lh end
+
+			x = x + w
+			if c < nCols then
+				local v = b.gatherVDivs[c]
+				v:ClearAllPoints()
+				v:SetPoint("TOPLEFT", b, "TOPLEFT", x, -TBL_TOP_Y)
+				v:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", x, 1)
+				v:Show()
+				x = x + 1
+			end
+		else
+			slot.hdr:Hide()
+			slot.val:Hide()
+		end
+	end
+	for c = nCols, 3 do
+		b.gatherVDivs[c]:Hide()
+	end
+
+	b.div:Show()
+	b.tblHdrBg:Show()
+	b.tblHdrDiv:Show()
+	state.bannerGatherW = finalW
+	state.bannerGatherH = TBL_BODY_Y + maxBodyH + TBL_BODY_BOT_PAD
 end
 
 function ns.UpdateMapBanner(inDungeon)
 	if not (ns.db and ns.db.mapBanner and ns.db.enabled and not inDungeon) then
 		if state.banner then state.banner:Hide() end
+		if state.bannerMin then state.bannerMin:Hide() end
+		return
+	end
+	if ns.db.mapBannerMinimized then
+		if state.banner then state.banner:Hide() end
+		local btn = EnsureBannerMin()
+		local fl = BannerFrameLevel()
+		if btn:GetFrameLevel() ~= fl then btn:SetFrameLevel(fl) end
+		if not btn:IsShown() then btn:Show() end
+		return
+	end
+	if state.bannerMin and state.bannerMin:IsShown() then
+		state.bannerMin:Hide()
+	end
+	if state.bannerLine and state.banner and state.banner:IsShown()
+		and state.banner.minBtn and state.banner.minBtn:IsMouseMotionFocus() then
 		return
 	end
 	local now = GetTime()
@@ -279,12 +802,39 @@ function ns.UpdateMapBanner(inDungeon)
 	end
 	local line = table.concat(parts, " ")
 	local b = EnsureBanner()
-	if line ~= state.bannerLine then
-		state.bannerLine = line
-		b.text:SetText(line)
-		b:SetWidth(math.max(120, b.text:GetStringWidth() + 22))
+	local fl = BannerFrameLevel()
+	if b:GetFrameLevel() ~= fl then
+		b:SetFrameLevel(fl)
+		b.minBtn:SetFrameLevel(fl + 1)
 	end
-	b:Show()
+	if not b:IsShown() then b:Show() end
+	local scW = WorldMapFrame and WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer:GetWidth()
+	scW = (type(scW) == "number" and not issecretvalue(scW) and scW > 120) and scW or 560
+	local maxBannerW = math.max(260, math.floor(scW - 24))
+	local maxHeaderW = math.max(120, maxBannerW - 48)
+	local lineChanged = line ~= state.bannerLine
+	if lineChanged then
+		state.bannerLine = line
+		b.text:SetWidth(0)
+		b.text:SetText(line)
+		state.bannerHeaderW = SafeWidth(b.text)
+	end
+	local headerBucket = math.min(maxBannerW, math.max(140, math.ceil((state.bannerHeaderW + 48) / 16) * 16))
+	local prevGatherKey = state.bannerGatherKey
+	LayoutBannerGather(b, zMap, info, maxBannerW, headerBucket)
+	if lineChanged or prevGatherKey ~= state.bannerGatherKey then
+		b.text:SetWidth(state.bannerHeaderW > maxHeaderW and maxHeaderW or 0)
+		local wantW = math.min(maxBannerW, math.ceil(state.bannerGatherW > 0 and state.bannerGatherW or headerBucket))
+		local wantH = state.bannerGatherH > 0 and state.bannerGatherH or 22
+		if state.bannerAppliedW ~= wantW then
+			state.bannerAppliedW = wantW
+			b:SetWidth(wantW)
+		end
+		if state.bannerAppliedH ~= wantH then
+			state.bannerAppliedH = wantH
+			b:SetHeight(wantH)
+		end
+	end
 end
 
 ---------------------------------------------------------------------------

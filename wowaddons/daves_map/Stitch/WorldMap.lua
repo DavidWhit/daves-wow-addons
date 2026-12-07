@@ -33,6 +33,8 @@ local mod = ns:NewModule("worldmap", {
 		flight = false,
 		hideWorldPinsInInstances = false,
 		playerArrow = true,     -- your own arrow on the world map (off: find your way old-school; the party still shows)
+		playerArrowScale = 1,   -- your own arrow at this times its own size (ARROW_SCALE)
+		playerArrowOnTop = false, -- your arrow (OpenMap's own) a strata over the map's view, above every map icon
 		iconsFrom = 0,          -- the places' icons from this zoom (ICONS_FROM; 1: the whole world); 0: each from its own (Auto)
 		iconScale = 1,          -- OpenMap's icons at this times their own size (ICON_SCALE)
 		brightness = 1,         -- brightness of the whole stitched map; icons keep their own colour
@@ -42,8 +44,10 @@ local mod = ns:NewModule("worldmap", {
 		foundOnly = false,      -- dungeons, docks and towers only once explored there; flight masters once learned
 		colorMatch = 1,         -- how far zone borders move to the shared palette
 		desaturate = 0.1,
-		unexplored = "show",    -- areas not explored yet: "show", "dim" or "hide"
-		gapFills = false,        -- the gaps between zones painted by hand (art/drawn/gaps)
+		unexplored = "dim",     -- (daves_map: default to smooth dark shadow over unexplored areas: "dim", "show" or "hide")
+		unexploredDimDefaultOn = true, -- (daves_map: marks fresh saves as migrated to unexplored = "dim")
+		gapFills = true,        -- (daves_map: hand-painted terrain between zones + baked MapZones zoom handover enabled by default)
+		gapFillsDefaultOn = true, -- (daves_map: marks fresh saves as migrated to gapFills = true)
 		maxZoom = 48 * (ns.ClientMaps and ns.ClientMaps.zoom or 1),   -- x the whole-world view (MAX_ZOOM: what it can
 		                        --  be set to; a world of smaller zones goes as much further: Data\<client>\Client.lua)
 		chart = false,          -- Santiago Reyes's sea chart round the world (Chart.lua)
@@ -72,12 +76,23 @@ function mod.Migrate(db)
 	if not db.transportIconsOn then db.boats, db.zeppelins, db.transportIconsOn = true, true, true end
 	-- (daves_map: default the floating Bosses overlay off once on existing saves now that boss/rare markers render directly on the map)
 	if not db.bossListDefaultOff then db.dungeonBossList, db.bossListDefaultOff = false, true end
+	-- (daves_map: enable smooth dark-shadow unexplored shading once on existing saves)
+	if not db.unexploredDimDefaultOn then
+		if db.unexplored == nil or db.unexplored == "show" then db.unexplored = "dim" end
+		db.unexploredDimDefaultOn = true
+	end
+	-- (daves_map: enable hand-painted zone gap fills & baked MapZones handover once on existing saves)
+	if not db.gapFillsDefaultOn then
+		db.gapFills, db.gapFillsDefaultOn = true, true
+	end
 end
 
 local ICONS_FROM = { 0, 20, 0.5 }   -- iconsFrom's least (0: Auto), most, step (zoom: times the whole-world view)
 mod.ICONS_FROM = ICONS_FROM
 local ICON_SCALE = { 0.6, 2, 0.05 } -- iconScale's least, most, step
 mod.ICON_SCALE = ICON_SCALE
+local ARROW_SCALE = { 0.6, 2.5, 0.05 } -- playerArrowScale's least, most, step
+mod.ARROW_SCALE = ARROW_SCALE
 
 local ZOOM_STEP = 1.25          -- each wheel notch
 local MAX_ZOOM = { 16, 192, 8 } -- the deepest zoom's setting: least, most, step (the minimap's own detail runs out
@@ -198,40 +213,42 @@ end
 -- one it has, the art was laid out for one and drawn at the other: stretched, half missing). The view
 -- asked for waits, and is put up as combat ends (mod.FlushWaitingView)
 local waitingView                 -- { mapID, scale, x, y }: a view the canvas refused in combat
-local viewOwner = {}              -- (its event handler's key)
-local function Kept(want, have) return have and math.abs(have - want) > math.max(1e-3, math.abs(want) * 1e-3) end
+local viewOwner = { resetDue = false, afterCombat = false, artDirty = false, navDirty = false, viewSetting = false, scaleWaiting = false, opening = true, openGen = 0, highlightHooked = setmetatable({}, { __mode = "k" }) }   -- (event key + combat/scale deferral flags; grouped to keep Setup under Lua's 60 upvalues)
+viewOwner.scheduleOpenDone = function()
+	if not viewOwner.opening then return end
+	local gen = (viewOwner.openGen or 0) + 1
+	viewOwner.openGen = gen
+	C_Timer.After(0, function()
+		if viewOwner.openGen == gen then viewOwner.opening = nil end
+	end)
+end
 local function SetView(scale, x, y)
 	-- (never a view that isn't one: NaN or a zero scale, from a size of 0 while the map is laid out, stuck
 	-- the map on a blank view, every later view worked out from it NaN too: #260 #261 #263)
 	if not ns.Safe.Finite(scale, x, y) or scale <= 0 then return end
+	-- (in combat nothing of Blizzard's map is written from here: a field OpenMap sets is read by the game's own
+	-- code as the map opens, and that taints it, so the quest log's protected calls were blocked and the
+	-- objective tracker stopped updating: #345 #347 #368. The view waits for combat's end, CombatOver)
+	if InCombatLockdown() then
+		waitingView = { mapID = map:GetMapID(), scale = scale, x = x, y = y }
+		return
+	end
 	local wantScale, wantX, wantY = scale, x, y
 	sc.currentScale, sc.targetScale, sc.zoomTarget = scale, scale, scale
 	sc.Child:SetScale(scale)
-	local fight, refused = InCombatLockdown(), false
-	if fight and Kept(scale, sc.Child:GetScale()) then
-		scale = sc.Child:GetScale()
-		sc.currentScale, sc.targetScale, sc.zoomTarget = scale, scale, scale
-		refused = true
-	end
+	local refused = false
 	sc:CalculateScrollExtents()
 	x = Clamp(x, sc.scrollXExtentsMin, sc.scrollXExtentsMax)
 	y = Clamp(y, sc.scrollYExtentsMin, sc.scrollYExtentsMax)
 	sc.targetScrollX, sc.targetScrollY, sc.currentScrollX, sc.currentScrollY = x, y, x, y
 	sc:SetNormalizedHorizontalScroll(x)
 	sc:SetNormalizedVerticalScroll(y)
-	if fight then
-		-- (the scroll refused too: the view follows where the canvas is)
-		local hx, hy = sc:GetNormalizedHorizontalScroll(), sc:GetNormalizedVerticalScroll()
-		if Kept(x, hx) or Kept(y, hy) then
-			x, y = hx, hy
-			sc.targetScrollX, sc.targetScrollY, sc.currentScrollX, sc.currentScrollY = x, y, x, y
-			refused = true
-		end
-	end
 	waitingView = refused and { mapID = map:GetMapID(), scale = wantScale, x = wantX, y = wantY } or nil
 	local start = openStart and debugprofilestop and debugprofilestop()
 	local g, t0 = Before(), Clock()
+	viewOwner.viewSetting = true
 	map:OnCanvasScaleChanged()
+	viewOwner.viewSetting, viewOwner.scaleWaiting = false, false
 	After("pins (all addons)", g)
 	Clocked("every addon's pins rescaled", t0)
 	if start then Part("icons rescaled (all addons)", debugprofilestop() - start) end
@@ -241,9 +258,14 @@ local function SetView(scale, x, y)
 	-- the frames out, and an area drawn from the last step's place trailed the zoom and sprang back)
 	g, t0 = Before(), Clock()
 	sc.Child:GetRect()
+	local blobSynced = false
 	for _, template in ipairs(BLOB_PINS) do
 		for pin in map:EnumeratePinsByTemplate(template) do
 			if pin:IsShown() and pin.Refresh then
+				if not blobSynced and S.artTop and pin:GetFrameLevel() <= S.artTop then
+					blobSynced = true
+					mod.SyncPinLevels()
+				end
 				pin:GetRect()
 				pin:Refresh()
 			end
@@ -656,7 +678,7 @@ local function BlipOff(unit)
 	if ns.MapWorld then return false end
 	return unit == "player" and active and S.PlayerShown and S.PlayerShown() or false
 end
-local function Locked(pin) return pin:IsProtected() and InCombatLockdown() end
+local function Locked() return InCombatLockdown() end   -- (daves_map: never mutate Blizzard pins in combat even if IsProtected() is false on the parent)
 -- Blizzard's arrow and group dots default to sublevel 7 within the same frame.
 local function LayerGroupBlips(pin)
 	local lowered = active or nil
@@ -695,6 +717,32 @@ local function ScaleGroupBlips(pin)
 	groupBlipSizes[pin] = factor ~= 1 and { factor = factor, scale = scale } or nil
 end
 
+local playerBlipSizes = setmetatable({}, { __mode = "k" })
+local function ScalePlayerBlip(pin)
+	if not pin.SetPinSize or Locked(pin) or InCombatLockdown() then return end
+	do
+		local dp = pin.dataProvider
+		local base = dp and dp.GetUnitPinSizesTable and dp:GetUnitPinSizesTable()
+		base = base and tonumber(base.player)
+		if base and base > 0 and S.SetPlayerBase then S.SetPlayerBase(base) end
+	end
+	if active and BlipOff("player") then
+		playerBlipSizes[pin] = nil
+		return
+	end
+	local applied = playerBlipSizes[pin]
+	local factor = active and tonumber(mod.db.playerArrowScale) or 1
+	if factor <= 0 then factor = 1 end
+	if factor == 1 and not applied then return end
+	local scale = map.GetCanvasScale and map:GetCanvasScale() or 1
+	if scale <= 0 or (applied and applied.factor == factor and applied.scale == scale) then return end
+	local provider = pin.dataProvider
+	local sizes = provider and provider.GetUnitPinSizesTable and provider:GetUnitPinSizesTable()
+	if not sizes or not sizes.player then return end
+	if not pcall(pin.SetPinSize, pin, "player", sizes.player * factor / scale) then return end
+	playerBlipSizes[pin] = factor ~= 1 and { factor = factor, scale = scale } or nil
+end
+
 -- The rim uses the size that could be applied to the stock dot.
 function mod.NativeGroupIconScale(pin)
 	local applied = groupBlipSizes[pin]
@@ -708,11 +756,13 @@ local function Blips(pin)
 		if pin.SetPinSize and type(pin.SynchronizePinSizes) == "function" then
 			hooksecurefunc(pin, "SynchronizePinSizes", function(self)
 				groupBlipSizes[self] = nil -- Blizzard just restored the provider's default sizes
+				playerBlipSizes[self] = nil
 				if Locked(self) then return end
 				for unit in pairs(BLIP_UNITS) do
 					if BlipOff(unit) then pcall(self.SetPinSize, self, unit, BLIP_GONE) end
 				end
 				ScaleGroupBlips(self)
+				ScalePlayerBlip(self)
 			end)
 		end
 		if ping then
@@ -739,9 +789,14 @@ local function Blips(pin)
 		end
 	end
 	ScaleGroupBlips(pin)
+	ScalePlayerBlip(pin)
 end
 
+local STRATA_ABOVE = { BACKGROUND = "LOW", LOW = "MEDIUM", MEDIUM = "HIGH", HIGH = "DIALOG", DIALOG = "FULLSCREEN", FULLSCREEN = "FULLSCREEN_DIALOG" }
 local function RaisePlayer()
+	local baseStrata = (sc.GetFrameStrata and sc:GetFrameStrata()) or "MEDIUM"
+	local onTop = active and mod.db.playerArrowOnTop
+	local strata = onTop and (STRATA_ABOVE[baseStrata] or baseStrata) or baseStrata
 	local level = math.min(sc:GetFrameLevel() + PLAYER_ABOVE, 9500)
 	for pin in map:EnumeratePinsByTemplate("GroupMembersPinTemplate") do
 		if not Locked(pin) then
@@ -750,9 +805,50 @@ local function RaisePlayer()
 			LayerGroupBlips(pin)
 		end
 	end
-	S.RaiseArrow(level + 1)
+	S.RaiseArrow(onTop and 9990 or (level + 1), strata)
 	if mod.RefreshNativeRingLayout then mod.RefreshNativeRingLayout() end
 end
+
+-- Blizzard acquires these permanent singleton pins during WorldMapFrame:OnLoad before registering their
+-- PIN_FRAME_LEVEL_* definitions (and before we insert PIN_FRAME_LEVEL_DAVES_MAP_STITCH), leaving pins that
+-- ignore global scale (QuestBlob, ScenarioBlob, FogOfWar, GroupMembers) stuck at PIN_FRAME_LEVEL_DEFAULT (2000)
+-- under the stitched map art (2003..S.artTop). Lift them via C-method SetFrameLevel without writing pin fields
+-- or lowering pins already raised higher (such as GroupMembersPinTemplate via RaisePlayer).
+-- (daves_map: method on mod inside do..end so Setup adds zero upvalues and file locals stay minimal)
+do
+	local PERMANENT_PINS = {
+		"FogOfWarPinTemplate",
+		"QuestBlobPinTemplate",
+		"ScenarioBlobPinTemplate",
+		"BonusObjectiveBlobPinTemplate",
+		"MapHighlightPinTemplate",
+		"GroupMembersPinTemplate",
+	}
+	function mod.SyncPinLevels()
+		if not (map and map.GetPinFrameLevelsManager and map.EnumeratePinsByTemplate) then return end
+		local fl = map:GetPinFrameLevelsManager()
+		if not (fl and fl.GetValidFrameLevel) then return end
+		for _, template in ipairs(PERMANENT_PINS) do
+			for pin in map:EnumeratePinsByTemplate(template) do
+				if not Locked(pin) and pin.GetFrameLevelType then
+					local lvl = fl:GetValidFrameLevel(pin:GetFrameLevelType())
+					if lvl and pin:GetFrameLevel() < lvl then
+						pin:SetFrameLevel(lvl)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- where you are on the world (normalized) and your facing; nil when not known (OpenMap's arrow: S.FollowPlayer)
+local function PlayerWorld()
+	local best, x, y = ns.Safe.PlayerPos()
+	if not (best and S.Rect(best) and x and y) then return end
+	local u, v = ToWorld(best, x, y)
+	return u, v, ns.Safe.Call(GetPlayerFacing)
+end
+S.PlayerSource = PlayerWorld
 
 local ticker = CreateFrame("Frame")
 ticker:Hide()
@@ -772,26 +868,20 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
 	-- another addon's zoom steps past ours (BetterMaps', High Fidelity World Map's): the deepest
 	-- zoom is OpenMap's, and Blizzard's icons size themselves from the last step
 	local zl = sc.zoomLevels
-	if levelCount and zl and #zl > levelCount then
+	if levelCount and zl and #zl > levelCount and not InCombatLockdown() then
 		for i = #zl, levelCount + 1, -1 do zl[i] = nil end
 	end
 	local mapID = map:GetMapID()
 
-	-- the player, when the map underneath can't show them
-	local pos = C_Map.GetPlayerMapPosition(mapID, "player")
-	if pos then
+	-- the player, when the map underneath can't show them; and in a fight, always OpenMap's own arrow: Blizzard's
+	-- (its group members pin) is protected then, so it can't be lifted over the art again as Blizzard reuses it,
+	-- and it went under the art: the arrow was gone. OpenMap's hangs in the art and is lifted with S.RaiseArrow.
+	local _, mx, my = ns.Safe.PlayerPos(mapID)
+	if mx and my and not InCombatLockdown() and not (mod.db.playerArrowOnTop and not ns.MapWorld) then
 		S.SetPlayer(nil)
 	else
-		local best = C_Map.GetBestMapForUnit("player")
-		local p = best and S.Rect(best) and C_Map.GetPlayerMapPosition(best, "player")
-		local x, y
-		if p then x, y = ns.Safe.XY(p) end
-		if not ns.Safe.IsSecret(x) and not ns.Safe.IsSecret(y) and x and y then
-			local u, v = ToWorld(best, x, y)
-			S.SetPlayer(u, v, ns.Safe.Call(GetPlayerFacing))
-		else
-			S.SetPlayer(nil)
-		end
+		local u, v, facing = PlayerWorld()
+		if u then S.SetPlayer(u, v, facing) else S.SetPlayer(nil) end
 	end
 
 	RaisePlayer()
@@ -897,8 +987,8 @@ end
 local live                      -- { u, v, zoom, width, height }: the view on screen, and the view's size then
 local viewFrame = CreateFrame("Frame")
 viewFrame:Hide()
-viewFrame:SetScript("OnUpdate", Ours("view update", function(self)
-	self:Hide()
+viewOwner.runView = Ours("view update", function()
+	viewFrame:Hide()
 	-- (only on the map open: Blizzard resets the view once more as it closes, and a view taken then was
 	-- read on the next opening as one put up while it's open, the zone's whole map, before the zoom kept
 	-- was put back a frame later: "Center on player, keep zoom" opened closer, then jumped. The opening
@@ -913,7 +1003,8 @@ viewFrame:SetScript("OnUpdate", Ours("view update", function(self)
 	After("close-up", g)
 	Clocked("OpenMap's view update", t0)
 	if mod.OnViewMoved then mod.OnViewMoved() end   -- (API.lua: other addons told, a few times a second at most)
-end))
+end)
+viewFrame:SetScript("OnUpdate", viewOwner.runView)
 local function ApplyView()
 	if active then viewFrame:Show() end
 end
@@ -931,6 +1022,8 @@ end
 -- Blizzard's own art for the host map (its tiles, and the explored-area pin, which also
 -- runs every frame): all under ours, so off while the stitched map shows
 local function BlizzardArt()
+	if InCombatLockdown() then viewOwner.artDirty = true return end
+	viewOwner.artDirty = false
 	local show = not active
 	if map.detailLayerPool then
 		for layer in map.detailLayerPool:EnumerateActive() do layer:SetShown(show) end
@@ -967,16 +1060,27 @@ local function Attach(mapID, refreshed)
 	S.SetShown(active)
 	mod:UpdateBrightness()
 	BlizzardArt()
-	if active then
+	mod.SyncPinLevels()
+	if InCombatLockdown() then
+		viewOwner.afterCombat = true
+	elseif active then
+		mod.modesOurs = true
 		sc:SetMouseWheelZoomMode(MAP_CANVAS_MOUSE_WHEEL_ZOOM_BEHAVIOR_NONE)
 		sc:SetScalingMode("SCALING_MODE_LINEAR")
+	end
+	if active then
 		if map:IsShown() then ticker:Show() end
 	else
 		for pin in pairs(groupBlipSizes) do ScaleGroupBlips(pin) end
+		for pin in pairs(playerBlipSizes) do ScalePlayerBlip(pin) end
 		for pin in pairs(loweredGroupBlips) do LayerGroupBlips(pin) end
-		sc:SetMouseWheelZoomMode(wheelMode)
-		sc:SetScalingMode(scalingMode)
+		if mod.modesOurs and not InCombatLockdown() then
+			mod.modesOurs = false
+			sc:SetMouseWheelZoomMode(wheelMode)
+			sc:SetScalingMode(scalingMode)
+		end
 		S.SetPlayer(nil)
+		if S.ClearClose then S.ClearClose() end
 		ticker:Hide()
 		if mod.RefreshNativeRingLayout then mod.RefreshNativeRingLayout() end
 		anim = nil
@@ -1056,6 +1160,8 @@ local function OnCreateZoomLevels(self)
 	Attach(self.mapID)
 	if not active then return end
 	if S.Chart then S.Chart.Layout(self:GetWidth(), self:GetHeight()) end   -- (the sea chart for the view's shape)
+	-- (in combat Blizzard's own zoom levels stand: nothing of its map written then, CombatOver puts ours in)
+	if InCombatLockdown() then viewOwner.afterCombat = true return end
 	local levels = {}
 	local zoom = LeastZoom()
 	local deepest = mod.db.maxZoom * CITY_ZOOM               -- (the deepest anywhere: a city's)
@@ -1068,7 +1174,24 @@ local function OnCreateZoomLevels(self)
 	levelCount = #levels
 end
 
--- combat over: the view the canvas refused in it (SetView), if that map is still the one up
+-- combat over: what was left as Blizzard had it in the fight (its wheel and scaling modes, OpenMap's zoom
+-- levels) put in, then the view asked for in it (SetView), if that map is still the one up
+function mod.CombatOver()
+	if viewOwner.afterCombat and map and map:IsShown() and not InCombatLockdown() then
+		viewOwner.afterCombat = false
+		KeepPadCursor(sc.OnCanvasSizeChanged, sc)
+	end
+	if not InCombatLockdown() then
+		if viewOwner.artDirty then BlizzardArt() end
+		if map and map:IsShown() then mod.SyncPinLevels() end
+		if viewOwner.navDirty then
+			viewOwner.navDirty = false
+			if mod.RefreshNav then mod:RefreshNav() end
+		end
+	end
+	if mod.ResetDue then mod.ResetDue() end
+	mod.FlushWaitingView()
+end
 function mod.FlushWaitingView()
 	local w = waitingView
 	waitingView = nil
@@ -1089,14 +1212,15 @@ local resize                      -- the window's corner being dragged: { left, 
 local function ResetView(self)
 	userMoved = false
 	anim = nil
-	if live and map:IsShown() then beforeReset = { live[1], live[2], live[3], at = GetTime() } end
+	if viewOwner.opening then viewOwner.scheduleOpenDone() end
+	if live and not viewOwner.opening and map:IsShown() then beforeReset = { live[1], live[2], live[3], at = GetTime() } end
 	local u, v, zoom
 	local sizeChanged = live and map:IsShown() and (math.abs(sc:GetWidth() - live[4]) > 0.5 or math.abs(sc:GetHeight() - live[5]) > 0.5)   -- (daves_map)
 	if resize and live and map:IsShown() then
 		u, v, zoom = View()
 	elseif sizeChanged then
 		u, v, zoom = live[1], live[2], live[3]
-	elseif not live and mod.SavedView then          -- (no view drawn yet: the map is opening)
+	elseif (not live or viewOwner.opening) and mod.SavedView then          -- (no view drawn yet: the map is opening)
 		u, v, zoom = mod.SavedView(self.mapID)
 	end
 	if not u and mod.ReturnView then u, v, zoom = mod.ReturnView(self.mapID) end   -- (out of a dungeon's map: Dungeons.lua)
@@ -1106,11 +1230,13 @@ local function ResetView(self)
 		if resize or sizeChanged or not (nu and math.abs(nu - u) < 1e-4 and math.abs(nv - v) < 1e-4 and math.abs(nz - zoom) < 1e-3) then   -- (daves_map)
 			ShowWorld(u, v, zoom)
 		end
+		if active and map:IsShown() and viewOwner.runView then viewOwner.runView() end   -- (daves_map: cull/show tiles on Frame 0)
 		userMoved = true
 		return
 	end
 	local aw, ah = S.ArtSize(self.mapID)
 	SetView(math.min(self:GetWidth() / aw, self:GetHeight() / ah), 0.5, 0.5)
+	if active and map:IsShown() and viewOwner.runView then viewOwner.runView() end
 end
 
 -- the window's corner dragged (Window.lua): Blizzard isn't told the view's size changed until the
@@ -1124,6 +1250,7 @@ function mod.BeginResize()
 	resize = { left = sc:GetLeft(), scroll = sc:GetHorizontalScroll() }
 end
 function mod.FollowResize()
+	if InCombatLockdown() then resize = nil return end
 	if not resize or not active or not map:IsShown() then return end
 	local left = sc:GetLeft()
 	if not left then return end
@@ -1212,16 +1339,18 @@ local function HighlightZone(pin)
 end
 local function HookHighlight()
 	for pin in map:EnumeratePinsByTemplate("MapHighlightPinTemplate") do
-		if not pin.omRefresh and pin.Refresh and pin.HighlightTexture then
-			pin.omRefresh = pin.Refresh
-			pin.Refresh = function(self)
+		-- (after Blizzard's own Refresh, not in its place: a hook taints nothing of Blizzard's, #345;
+		-- tracked in a weak table instead of writing pin.omHooked directly on Blizzard's pin)
+		if not viewOwner.highlightHooked[pin] and pin.Refresh and pin.HighlightTexture then
+			viewOwner.highlightHooked[pin] = true
+			hooksecurefunc(pin, "Refresh", function(self)
+				if InCombatLockdown() then return end
 				if mod.instanceWorldHidden then return self.HighlightTexture:Hide() end
 				if active and not mod.db.hoverHighlight then return self.HighlightTexture:Hide() end
 				if active and map:GetMapID() == WORLD and select(3, View()) >= ZONE_HIGHLIGHT then
 					return HighlightZone(self)
 				end
-				return self:omRefresh()
-			end
+			end)
 		end
 	end
 end
@@ -1295,7 +1424,23 @@ local function PressTrack()
 end
 local function WasDrag() return press.moved end
 
+-- someone of your group's dot under the cursor (Blizzard's GroupMembersPin; read only, nothing written to it)
+local function GroupDotUnderCursor()
+	for pin in map:EnumeratePinsByTemplate("GroupMembersPinTemplate") do
+		if pin:IsShown() and pin.GetMouseOverUnits then
+			local units = { pcall(pin.GetMouseOverUnits, pin) }
+			for i = 2, units[1] and #units or 0 do
+				local unit = ns.Safe.Value(units[i])
+				if type(unit) == "string" and unit ~= "player" then return true end
+			end
+		end
+	end
+	return false
+end
+
 local function OnCanvasClick(from, button)
+	-- (a right-click on a group dot anywhere is never ours: Blizzard's Report AFK menu, #472)
+	if from and button == "RightButton" and GroupDotUnderCursor() then return false end
 	-- NeedRoll draws over a world-map host: a click must not select a zone underneath it.
 	if mod.instanceWorldHidden then return true end
 	if not active then return false end
@@ -1309,6 +1454,7 @@ local function OnCanvasClick(from, button)
 	-- (Ctrl-click with "Ctrl-click drops a pin" off is other addons', Map Pin Enhanced's, and Blizzard's
 	-- own waypoint: passed on, not a zoom that ends the click here (#19))
 	if from and button == "LeftButton" and IsControlKeyDown() and mod.db.ctrlClickPin == false then return false end
+	if from and button == "RightButton" and mod.db.rightClickOut == false then return false end
 	if from and button == "LeftButton" and WasDrag() then return true end
 	local u, v = mod.CursorWorld()
 	local vu, vv, zoom = View()
@@ -1371,12 +1517,28 @@ local function OnGrab()
 end
 
 local function OnPinMouseDown(_, button)
+	if InCombatLockdown() then
+		PressDown(nil, button)
+		OnGrab()
+		return
+	end
 	sc:OnMouseDown(button)
 	PressDown(nil, button)
 	OnGrab()
 end
 
 local function OnPinMouseUp(pin, button)
+	if InCombatLockdown() then
+		if button == "RightButton" and pin.OnRightClick and pin:IsMouseOver() then
+			pin:OnRightClick()
+			return
+		end
+		if button == "LeftButton" and not WasDrag() then
+			if Dropping(button) and (not pin.isWaypoint or (mod.PinMode and mod.PinMode())) then DropAtCursor() return end
+			if pin.OnClick then pin:OnClick() end
+		end
+		return
+	end
 	local x, y = sc:GetCursorPosition()
 	-- (daves_map: right-clicking a pin with OnRightClick - e.g. user waypoint - handles it without zooming out)
 	if button == "RightButton" and pin.OnRightClick then
@@ -1436,6 +1598,7 @@ local function Setup()
 	if not (art and icons and explore and art > explore and icons > art + ART_RANGE) then
 		ns:Print(ns.L["World map: Blizzard's map layers aren't the expected ones; the stitched art may cover some map icons."])
 	end
+	mod.SyncPinLevels()
 
 	S.OnPinMouseDown, S.OnPinMouseUp = OnPinMouseDown, OnPinMouseUp
 	S.GlideToWorld = function(u, v, zoom) GlideTo(u, v, math.max(zoom or 1, select(3, View()))) end
@@ -1445,16 +1608,32 @@ local function Setup()
 		local z = math.min(sc:GetWidth() / ((u1 - u0) * W), sc:GetHeight() / ((v1 - v0) * H)) / FitPx()
 		GlideTo((u0 + u1) / 2, (v0 + v1) / 2, z * (fill or 1))
 	end
-	S.OpenMap = function(mapID) KeepPadCursor(map.SetMapID, map, mapID) end
+	S.OpenMap = function(mapID) if not InCombatLockdown() then KeepPadCursor(map.SetMapID, map, mapID) end end
 	S.Switching = function() return switching end   -- (the map underneath following the view, not another map put up)
 	hooksecurefunc(sc, "CreateZoomLevels", Ours("zoom levels", OnCreateZoomLevels))
-	local blizzardReset, ourReset = sc.ResetZoom, Ours("reset zoom", ResetView)
-	sc.ResetZoom = function(self, ...)
-		if active and not switching then return ourReset(self) end
-		return blizzardReset(self, ...)
+	-- (hooked after Blizzard's, never in its place: Blizzard's code calling OpenMap's taints what it does next,
+	-- the quest log's protected calls included, #345. Its reset done, ours puts the view where it should be)
+	local ourReset = Ours("reset zoom", ResetView)
+	hooksecurefunc(sc, "ResetZoom", function(self)
+		if not active or switching then return end
+		if InCombatLockdown() then
+			viewOwner.resetDue = true
+			return
+		end
+		ourReset(self)
+	end)
+	mod.ResetDue = function()
+		if viewOwner.resetDue and active and map:IsShown() and not InCombatLockdown() then ourReset(sc) end
+		viewOwner.resetDue = false
 	end
 	if map.RefreshDetailLayers then hooksecurefunc(map, "RefreshDetailLayers", BlizzardArt) end
-	sc.CalculateScrollExtentsAtScale = Extents(sc.CalculateScrollExtentsAtScale)
+	-- (the world's room to pan, put in after Blizzard works out its map's, out of combat)
+	local extents = Extents(function() end)
+	hooksecurefunc(sc, "CalculateScrollExtents", function(self)
+		if not active or InCombatLockdown() then return end
+		local x0, x1, y0, y1 = extents(self, self:GetCanvasScale())
+		if x0 then self.scrollXExtentsMin, self.scrollXExtentsMax, self.scrollYExtentsMin, self.scrollYExtentsMax = x0, x1, y0, y1 end
+	end)
 	sc:HookScript("OnMouseWheel", OnMouseWheel)
 	sc:HookScript("OnMouseDown", OnGrab)
 	sc:HookScript("OnMouseDown", PressDown)
@@ -1464,11 +1643,9 @@ local function Setup()
 	end)
 	sc:HookScript("OnUpdate", Animate)
 	sc:HookScript("OnUpdate", PressTrack)
-	-- the gamepad (Forever's gamepad mode): its zoom stick is ours on the stitched map (PadZoom);
-	-- its A (Blizzard's icons under the cursor, then this) presses OpenMap's control or icon under
-	-- the cursor (Gamepad.lua), or else zooms in as a click does; its X, with no icon under the
-	-- cursor, zooms out a map as a right-click does (Blizzard's would change the map underneath)
-	if sc.IsGamepadZooming then
+	-- the gamepad (Forever's gamepad mode): replaced only when padMap is explicitly enabled (avoids taint otherwise)
+	local padHooks = mod.db.padMap
+	if padHooks and sc.IsGamepadZooming then
 		local zooming = sc.IsGamepadZooming
 		sc.IsGamepadZooming = function(self, ...)
 			if active then return false end
@@ -1477,17 +1654,17 @@ local function Setup()
 	end
 	-- other addons' view changes (zoom remembered per map, keep centred, a jump into a cave) don't
 	-- apply on the stitched map: its view is OpenMap's. Blizzard's own calls go through
-	if sc.InstantPanAndZoom and debugstack then
-		local pan = sc.InstantPanAndZoom
-		sc.InstantPanAndZoom = function(self, ...)
-			if active then
-				local caller = (debugstack(2, 1, 0) or ""):match("AddOns[\\/]([^\\/]+)[\\/]")
-				if caller and caller ~= "daves_map" and not caller:find("^Blizzard_") then return end
+	if debugstack then
+		hooksecurefunc(sc, "InstantPanAndZoom", function()
+			if not active or InCombatLockdown() or not live then return end
+			local caller = (debugstack(3, 1, 0) or ""):match("AddOns[\\/]([^\\/]+)[\\/]")
+			if caller and caller ~= "daves_map" and not caller:find("^Blizzard_") then
+				local u, v, zoom = live[1], live[2], live[3]
+				C_Timer.After(0, function() if active and not InCombatLockdown() then ShowWorld(u, v, zoom) end end)
 			end
-			return pan(self, ...)
-		end
+		end)
 	end
-	if map.NavigateToGamepadCursor then
+	if padHooks and map.NavigateToGamepadCursor then
 		local navigate = map.NavigateToGamepadCursor
 		map.NavigateToGamepadCursor = function(self, ...)
 			local x, y = PadCursor()
@@ -1504,19 +1681,20 @@ local function Setup()
 	-- the map underneath, clamped to its edge: on the stitched map, where the cursor is, on the zone there
 	if map.GamepadTryPlaceWaypoint then
 		hooksecurefunc(map, "GamepadTryPlaceWaypoint", function()
-			if not active or not PadCursor() or not (C_Map.HasUserWaypoint and C_Map.HasUserWaypoint()) then return end
+			if not active or InCombatLockdown() or not PadCursor() or not (C_Map.HasUserWaypoint and C_Map.HasUserWaypoint()) then return end
 			local u, v = mod.CursorWorld()
 			if u and mod.DropWaypoint then mod.DropWaypoint(u, v) end
 		end)
 	end
-	if map.NavigateToParentMap then
+	if padHooks and map.NavigateToParentMap then
 		local up = map.NavigateToParentMap
 		map.NavigateToParentMap = function(self, ...)
 			if active and PadFocus() then return OnCanvasClick(nil, "RightButton") end
 			return up(self, ...)
 		end
 	end
-	map:AddCanvasClickHandler(OnCanvasClick, 1000)
+	-- (after Blizzard's own, priority 0: its group dots' Report AFK handler runs before any of our code, #472)
+	map:AddCanvasClickHandler(OnCanvasClick, -1)
 	if map.AddGlobalPinMouseActionHandler and MapCanvasMixin and MapCanvasMixin.MouseAction then
 		map:AddGlobalPinMouseActionHandler(OnBlizzardPinAction, 1000)
 	end
@@ -1531,16 +1709,24 @@ local function Setup()
 	if QuestMapFrame_ReturnFromQuestDetails then
 		hooksecurefunc("QuestMapFrame_ReturnFromQuestDetails", function()
 			local b = beforeReset
-			if b and b.at == GetTime() and active and map:IsShown() then mod.ShowNow(b[1], b[2], b[3]) end
+			if b and b.at == GetTime() and active and map:IsShown() and not InCombatLockdown() then mod.ShowNow(b[1], b[2], b[3]) end
 		end)
 	end
 	-- (daves_map: Layer.lua and Open.lua fly to opened quest details rather than snapping to the whole zone)
 
 	local dp = CreateFromMixins(MapCanvasDataProviderMixin)
-	dp.OnCanvasScaleChanged = Ours("scale changed", ApplyZoom)
+	dp.OnCanvasScaleChanged = Ours("scale changed", function()
+		if viewOwner.viewSetting or InCombatLockdown() or not active then return ApplyZoom() end
+		if viewOwner.scaleWaiting then return end
+		viewOwner.scaleWaiting = true
+		C_Timer.After(0, function()
+			if viewOwner.scaleWaiting then viewOwner.scaleWaiting = false ApplyZoom() end
+		end)
+	end)
 	dp.OnCanvasPanChanged = ApplyView
 	dp.OnMapChanged = function()
 		HookHighlight()                             -- (a highlight pin made since: the toggle reaches it too, #262)
+		mod.SyncPinLevels()
 		ApplyZoom()
 		if mod.OnHostMapChanged then mod.OnHostMapChanged() end
 		if mod.RefreshPortrait then pcall(mod.RefreshPortrait) end   -- (OpenMap's icon only while stitching)
@@ -1549,20 +1735,29 @@ local function Setup()
 		mod.instanceWorldBrowsing = nil
 		mod.instanceMapGeneration = (mod.instanceMapGeneration or 0) + 1
 		live = nil
+		viewOwner.opening = true
+		viewOwner.openGen = (viewOwner.openGen or 0) + 1
+		viewFrame:Hide()
+		if S.ClearClose then S.ClearClose() end
 		if mod.OnMapHidden then mod:OnMapHidden() end
 		ticker:Hide()
 	end
 	local shown = Ours("map shown", function()
+		if viewOwner.opening then viewOwner.scheduleOpenDone() end
 		HookHighlight()
+		mod.SyncPinLevels()
 		mod.instanceWorldBrowsing = nil
 		mod.instanceMapGeneration = (mod.instanceMapGeneration or 0) + 1
-		if (not (S.IsBuilt() and ExtrasBuilt()) or not zoomAttached) and map:GetMapID() then sc:OnCanvasSizeChanged() end   -- built on first showing
+		if (not (S.IsBuilt() and ExtrasBuilt()) or not zoomAttached) and map:GetMapID() then
+			if InCombatLockdown() then viewOwner.afterCombat = true else sc:OnCanvasSizeChanged() end   -- (daves_map: never run ResetZoom under addon taint in combat)
+		end
 		mod:RefreshInstancePins()
 		if mod.instanceWorldHidden then ticker:Show() RaisePlayer() end
 		if active then
 			ticker:Show()
 			S.Recull()
 			ApplyZoom()
+			if InCombatLockdown() and viewOwner.runView then viewOwner.runView() end   -- (daves_map: in combat ResetZoom skips ResetView; out of combat ResetZoom runs ResetView -> runView at final SavedView)
 			RaisePlayer()
 		end
 		if mod.OnMapShown then mod:OnMapShown() end
@@ -1577,7 +1772,8 @@ local function Setup()
 	Timed("Extras", mod.SetupExtras, mod, map)
 	Timed("Flights", mod.SetupFlights, mod)
 	-- map closed: the world-wide re-grade waits for the next opening
-	local exploredDirty, citiesDirty = false, false
+	-- (dirty from the start: the map is built at login, maybe before the game has sent what you explored)
+	local exploredDirty, citiesDirty = true, false
 	ns.RegisterEvent(mod, "MAP_EXPLORATION_UPDATED", function()
 		if not S.IsBuilt() then return end
 		if map:IsShown() then S.RefreshExplored() else exploredDirty = true end
@@ -1586,6 +1782,13 @@ local function Setup()
 	ns.RegisterEvent(mod, "ZONE_CHANGED_NEW_AREA", function()
 		if not S.IsBuilt() then return end
 		if map:IsShown() then S.RefreshCities() else citiesDirty = true end
+		exploredDirty = true
+	end)
+	-- (into a new subzone, where exploring happens: refresh on next open even if MAP_EXPLORATION_UPDATED didn't fire, #410 #422)
+	local exploredOwner = {}
+	ns.RegisterEvent(exploredOwner, "ZONE_CHANGED", function()
+		if not S.IsBuilt() then return end
+		if map:IsShown() then S.RefreshExplored() else exploredDirty = true end
 	end)
 	map:HookScript("OnShow", function()
 		if not (exploredDirty or citiesDirty) then return end
@@ -1601,7 +1804,7 @@ local function Setup()
 	Timed("Quests", mod.SetupQuests, mod, map)
 	Timed("Dungeons", mod.SetupDungeons, mod, map)
 	Timed("Combat", mod.SetupCombat, mod, map)
-	ns.RegisterEvent(viewOwner, "PLAYER_REGEN_ENABLED", mod.FlushWaitingView)
+	ns.RegisterEvent(viewOwner, "PLAYER_REGEN_ENABLED", mod.CombatOver)
 	-- (the map built ahead once the loading screen is gone: Prebuild)
 	if not ns.RegisterEvent(prebuildOwner, "LOADING_SCREEN_DISABLED", PrebuildSoon) then
 		ns.RegisterEvent(prebuildOwner, "PLAYER_ENTERING_WORLD", PrebuildSoon)
@@ -1620,7 +1823,9 @@ local function Setup()
 	if setupStart then ns.loadMs.setup = debugprofilestop() - setupStart end
 
 	-- the map may already be showing something
-	if map:IsShown() and map:GetMapID() then sc:OnCanvasSizeChanged() end
+	if map:IsShown() and map:GetMapID() then
+		if InCombatLockdown() then viewOwner.afterCombat = true else sc:OnCanvasSizeChanged() end
+	end
 end
 
 -- for Extras / Flights / Townsfolk / Panel / Paint
@@ -1677,7 +1882,7 @@ function mod.ShowNow(u, v, zoom) if active then anim = nil ShowWorld(u, v, Clamp
 -- for Bench.lua: the view heads for a world point (normalized) the way a drag moves it, Blizzard's
 -- scroll easing there over the next frames; and whether a zoom or glide of ours is running
 function mod.PanTo(u, v)
-	if not active then return end
+	if not active or InCombatLockdown() then return end
 	local x, y = FromWorld(map:GetMapID(), u, v)
 	sc.targetScrollX = Clamp(x, sc.scrollXExtentsMin, sc.scrollXExtentsMax)
 	sc.targetScrollY = Clamp(y, sc.scrollYExtentsMin, sc.scrollYExtentsMax)
@@ -1687,7 +1892,9 @@ function mod.FitZoom(mapID) return FitZoom(mapID) end
 -- the deepest zoom (the menu's slider and the options): the zoom levels are rebuilt for it
 function mod.SetMaxZoom(v)
 	mod.db.maxZoom = math.max(MAX_ZOOM[1], math.min(MAX_ZOOM[2], v))
-	if map and active then KeepPadCursor(sc.OnCanvasSizeChanged, sc) end
+	if map and active then
+		if InCombatLockdown() then viewOwner.afterCombat = true else KeepPadCursor(sc.OnCanvasSizeChanged, sc) end
+	end
 end
 function mod.HostMap() return active and map:GetMapID() or nil end
 -- the close-up layers again, for the view as it is (a setting changed)
@@ -1780,11 +1987,22 @@ function mod.SetPadView(on)
 end
 
 function mod:OnEnable()
+	self.instancePinsEvents = self.instancePinsEvents or {}
+	for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }) do
+		ns.RegisterEvent(self.instancePinsEvents, event, function(_, raised, ...)
+			if mod.NoteDungeonWing then mod.NoteDungeonWing(raised, ...) end
+			if self.db.hideWorldPinsInInstances then mod:RefreshInstancePins() end
+		end)
+	end
+	if ns.Client == "Forever" then
+		ns.RegisterEvent(self.instancePinsEvents, "LOADING_SCREEN_ENABLED", function()
+			if mod.SampleDungeonPortal then mod.SampleDungeonPortal() end
+		end)
+		ns.RegisterEvent(self.instancePinsEvents, "LOADING_SCREEN_DISABLED", function(_, event)
+			if mod.NoteDungeonWing then mod.NoteDungeonWing(event) end
+		end)
+	end
 	if self.db.hideWorldPinsInInstances then   -- (daves_map: avoid registering GLOBAL_MOUSE_UP when disabled)
-		self.instancePinsEvents = self.instancePinsEvents or {}
-		for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }) do
-			ns.RegisterEvent(self.instancePinsEvents, event, function() mod:RefreshInstancePins() end)
-		end
 		ns.RegisterEvent(self.instancePinsEvents, "GLOBAL_MOUSE_UP", function(_, _, button)
 			if button ~= "RightButton" or not mod.instancePinsHidden or mod.db.dungeonMaps ~= false
 				or mod.instanceWorldBrowsing or not map or not map:IsShown() or not sc:IsMouseOver()
@@ -1797,6 +2015,7 @@ function mod:OnEnable()
 		end)
 	end
 	mod:RefreshInstancePins()
+	if mod.NoteDungeonWing then mod.NoteDungeonWing() end
 	ns.RegisterEvent(styleOwner, "INPUT_DEVICE_INTERFACE_TRANSITION", StyleChanged)
 	if PadUI() and not self.db.padMap then
 		self.enabled, self.padWaits = false, true
@@ -1824,8 +2043,12 @@ local function ApplyChart()
 	if active and map:IsShown() then u, v, zoom = View() end
 	S.Chart.SetShown(mod.db.chart)
 	if active then
-		sc:CreateZoomLevels()                       -- (ours: OnCreateZoomLevels, from the new least zoom)
-		if u then ShowWorld(u, v, Clamp(zoom, LeastZoom(), MaxZoomAt(u, v))) end
+		if InCombatLockdown() then
+			viewOwner.afterCombat = true
+		else
+			sc:CreateZoomLevels()                       -- (ours: OnCreateZoomLevels, from the new least zoom)
+			if u then ShowWorld(u, v, Clamp(zoom, LeastZoom(), MaxZoomAt(u, v))) end
+		end
 	end
 end
 
@@ -1853,7 +2076,7 @@ function mod:RefreshInstancePins(onlyPins)
 end
 
 function mod:BrowseInstanceWorld()
-	if not self.instancePinsHidden or self.db.dungeonMaps ~= false or self.instanceWorldBrowsing
+	if InCombatLockdown() or not self.instancePinsHidden or self.db.dungeonMaps ~= false or self.instanceWorldBrowsing
 		or not map or not map:IsShown() or not Stitchable(map:GetMapID()) then return end
 	self.instanceWorldBrowsing = true
 	self:RefreshInstancePins()
@@ -1879,6 +2102,7 @@ function mod:Refresh()
 	end
 	if S.RefreshRoutes then S.RefreshRoutes() end
 	S.SetPlayerHidden(self.db.playerArrow == false)
+	if S.SetPlayerScale then S.SetPlayerScale(self.db.playerArrowScale or 1) end
 	if active and map:IsShown() then RaisePlayer() end
 	S.SetPlacesFrom(self.db.iconsFrom)
 	S.SetFoundOnly(self.db.foundOnly)
@@ -2025,6 +2249,7 @@ do
 
 	local function HideBlizzardPin()
 		if not active or not map or not map.EnumeratePinsByTemplate then return end
+		if InCombatLockdown() then viewOwner.navDirty = true return end
 		for pin in map:EnumeratePinsByTemplate("WaypointLocationPinTemplate") do pin:Hide() end
 	end
 
@@ -2144,7 +2369,11 @@ do
 		pinArmed = on and true or false
 		local btn = map and map.WorldMapTrackingPinButton
 		if btn and btn.SetActive and (btn.isActive and true or false) ~= pinArmed then
-			btn:SetActive(pinArmed)
+			if InCombatLockdown() then
+				viewOwner.navDirty = true
+			else
+				btn:SetActive(pinArmed)
+			end
 		end
 		if mod.OnPinMode then mod.OnPinMode(pinArmed) end
 	end
@@ -2223,8 +2452,12 @@ do
 			if btn.Refresh then
 				hooksecurefunc(btn, "Refresh", function(self) -- taint-hook: ok
 					if active then
-						self:Enable()
-						if self.DesaturateHierarchy then self:DesaturateHierarchy(0) end
+						if InCombatLockdown() then
+							viewOwner.navDirty = true
+						else
+							self:Enable()
+							if self.DesaturateHierarchy then self:DesaturateHierarchy(0) end
+						end
 					end
 				end)
 			end
@@ -2244,6 +2477,15 @@ do
 	function mod:RefreshNav()
 		RefreshWaypoint()
 		local btn = map and map.WorldMapTrackingPinButton
-		if active and btn and btn.Refresh then btn:Refresh() end
+		if btn then
+			if InCombatLockdown() then
+				viewOwner.navDirty = true
+			else
+				if btn.SetActive and (btn.isActive and true or false) ~= pinArmed then
+					btn:SetActive(pinArmed)
+				end
+				if active and btn.Refresh then btn:Refresh() end
+			end
+		end
 	end
 end

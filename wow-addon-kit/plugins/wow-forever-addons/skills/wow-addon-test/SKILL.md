@@ -91,6 +91,7 @@ What each rule means and how to fix it:
 | `luacheck-E*` | error | Lua syntax error. The game would refuse to load the whole file |
 | `luacheck-W111/112` | warn | Accidental global: add `local`, or declare it in `.luacheckrc` `globals` if intentional |
 | `luacheck-W211/212/431...` | warn | Unused or shadowed locals. Tidy up |
+| `addon-invariant` | error/warn | An addon-specific anti-regression invariant in `<addon>/tools/Check-Invariants.py` failed (e.g., `daves_map` Objective Tracker zone-tracking invariants). Fix the regression before shipping; only update the invariant script if intentionally redesigning that contract |
 
 Fix errors first, re-run until clean, then fix warnings. Info notes are context; for example, "feature-detected, OK" means the code already guards the call.
 

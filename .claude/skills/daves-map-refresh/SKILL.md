@@ -15,8 +15,9 @@ description: Refresh daves_map's companion quest, objective, turn-in, chain, dun
 | `src/corrections/Forever/traces/forever*Traces.lua` | Live Forever player-trace spawns, starters/finishers, and quest-chain relations (`foreverQuestRelationTraces.lua`) |
 | `src/corrections/Forever/forever*Fixes.lua` | Hand-authored Forever quest, NPC, object, and item fixes |
 | `support/Forever/Zones/areaIdToUiMapId.lua` & `dungeons.lua` | Exact Forever `AreaID -> UiMapID` mappings (including Riverglades, Zephras Isle, Darkspear Islands, Shen'dralas, Mount Hyjal) and dungeon entrance locations |
-| `support/Forever/DropTables/classicItemDrops.lua` | Item drop rates used to pick best-in-zone drop mobs for item-objective markers and boss drop rates |
-| `Hoizame/AtlasLootClassic` (`AtlasLootClassic_DungeonsAndRaids/{data,droprate,droprate_override}.lua`, parsed by `tools/boss_loot.py`) | Curated Classic Vanilla dungeon & raid boss/rare loot tables and drop rates, merged with Forever custom dungeon & Forever-exclusive boss drops into `D.bossDrops[instID][bossName]` |
+| `support/Forever/DropTables/classicItemDrops.lua` & `itemDropCorrections.lua` | Merged Forever-filtered item drop rates (`Era` manual corrections > `cmangosData` > `wowheadData`) used to pick best-in-zone drop mobs for item-objective markers, rare loot, and boss drop rates |
+| `support/Forever/QuestXP/xpDB-classic.lua` & `xpDB-traces.lua` | Forever-verified quest XP (`D.xp` & `D.xplvl`): prefers live Forever player traces (`xpDB-traces.lua`), falling back to `xpDB-classic.lua` only when the quest exists in Forever and its level matches Forever's quest level |
+| `Hoizame/AtlasLootClassic` (`AtlasLootClassic_DungeonsAndRaids/{data,droprate,droprate_override}.lua` & `AtlasLootClassic_Collections/data.lua`, parsed by `tools/boss_loot.py`) | Curated Classic Vanilla dungeon & raid boss/rare loot tables and drop rates merged with Forever custom dungeon drops into `D.bossDrops[instID][bossName]`, 3D model creature IDs (`D.bossNpc` / `D.bossNpcName`), plus curated **World Bosses**, **World Epics**, **Elemental Invasions**, **Silithus Abyssal**, and **Companion Pet** world drops merged with QuestieDB outdoor recipes & trade drops into `D.worldDrops` |
 
 ## Rules (always)
 
@@ -38,7 +39,7 @@ py -3 "wowaddons/daves_map/tools/Update-MapData.py"
 
 ## 2. Check the result
 
-- Expect `> 5,000` placed Forever quests (`Quest` + `Repeatable`), `~1,900+` quests with `~2,500+` item rewards (`D.rew` & `D.iname`), `> 5,000` `endp` turn-in links, `> 3,000` clean prerequisite links (`D.pre`) + `D.nxt` `nextQuestInChain` links, `> 4,000` objective links, `~300+` rares with notable drops, `35` Classic + WoW: Forever dungeons/raids (`D.dungeons[uiMapID]`) with `700+` dungeon quests, and `~310+` dungeon bosses across `34` instances with `~2,200+` drops (`D.bossDrops`) across all 18 categories.
+- Expect `> 5,000` placed Forever quests (`Quest` + `Repeatable`), `~4,600+` quests with Forever-verified XP (`D.xp` & `D.xplvl`), `~1,900+` quests with `~2,500+` item rewards (`D.rew` & `D.iname`), `> 5,000` `endp` turn-in links, `> 3,000` clean prerequisite links (`D.pre`) + `D.nxt` `nextQuestInChain` links, `> 4,000` objective links, `~300+` rares with notable drops, `49` Classic + WoW: Forever outdoor zones with per-zone gathering materials (`D.gather[uiMapID]` — Mining ores `m`, Herbalism herbs `h`, Skinning leather tiers `s`, Fishing catches `f`), `~860+` known outdoor world drops (`D.worldDrops` — World Bosses, World Epics, Events/Silithus, Companion Pets, outdoor Recipes, and Farming/Trade drops), `35` Classic + WoW: Forever dungeons/raids (`D.dungeons[uiMapID]`) with `740+` dungeon quests, `~314/318` dungeon bosses across `34` instances with `~2,200+` drops (`D.bossDrops`), and `318/318` bosses with 3D model creature IDs (`D.bossNpc` & `D.bossNpcName`) across all 18 categories.
 - Run the **wow-addon-test** validator on both `wowaddons/daves_map` and `wowaddons/daves_map_data`:
   ```powershell
   py -3 "wow-addon-kit/plugins/wow-forever-addons/scripts/Test-WowAddon.py" -Path "wowaddons/daves_map" -Flavor forever -NoInfo

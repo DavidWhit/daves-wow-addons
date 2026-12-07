@@ -120,8 +120,15 @@ local function Flush()
 	end
 end
 
-function mod:SetupCombat(worldMap)
-	if map then return end
+local function InPvP()
+	if not IsInInstance then return false end
+	local inside, kind = IsInInstance()
+	if issecretvalue and (issecretvalue(inside) or issecretvalue(kind)) then return false end
+	return inside and (kind == "pvp" or kind == "arena") or false
+end
+
+-- OpenMap v0.8.15: defer pin mouse-button passthrough in combat outside BGs/arenas so Report AFK stays untainted.
+local function Install(worldMap)
 	original = MapCanvasPinMixin and MapCanvasPinMixin.CheckMouseButtonPassthrough
 	if type(original) ~= "function" then return end
 	local propagation = SuperTrackablePinMixin and SuperTrackablePinMixin.UpdateMousePropagation
@@ -134,4 +141,29 @@ function mod:SetupCombat(worldMap)
 	if sc and sc.MarkCanvasDirty then hooksecurefunc(sc, "MarkCanvasDirty", ScanPools) end
 	ns.RegisterEvent(owner, "ADDON_LOADED", SweepSoon)
 	ns.RegisterEvent(owner, "PLAYER_REGEN_ENABLED", Flush)
+end
+
+local said = false
+local function Blocked(_, _, addon, action)
+	if said or addon ~= ns.name or not map or not InPvP() then return end
+	action = tostring(action or "")
+	if not (action:find("ReportPlayerIsPVPAFK", 1, true) or action:find("UNKNOWN", 1, true)) then return end
+	said = true
+	ns:Print(ns.L["%s was blocked. Type /reload here and it works in this battleground."], _G.PVP_REPORT_AFK or "Report AFK")
+end
+
+local waitOwner, blockedOwner = {}, {}
+function mod:SetupCombat(worldMap)
+	if map or not worldMap then return end
+	if not InPvP() then
+		Install(worldMap)
+	else
+		ns.RegisterEvent(waitOwner, "PLAYER_ENTERING_WORLD", function()
+			if map or InPvP() then return end
+			ns.UnregisterEvent(waitOwner, "PLAYER_ENTERING_WORLD")
+			Install(worldMap)
+		end)
+	end
+	ns.RegisterEvent(blockedOwner, "ADDON_ACTION_FORBIDDEN", Blocked)
+	ns.RegisterEvent(blockedOwner, "ADDON_ACTION_BLOCKED", Blocked)
 end

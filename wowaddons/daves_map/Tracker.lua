@@ -33,45 +33,104 @@ local function ZoneOf(mapID)   -- the zone-level map holding mapID (a city or a 
 	end
 end
 
--- the names and map IDs this zone goes by: the game's zone text, your map and its zone
+local function NormZoneName(s)
+	if type(s) ~= "string" or issecretvalue(s) then return nil end
+	local n = s:lower():match("^%s*(.-)%s*$")
+	if not n or n == "" then return nil end
+	return (n:gsub("^the%s+", ""))
+end
+
+local function AddZoneName(names, normNames, s)
+	if type(s) ~= "string" or issecretvalue(s) or s == "" then return end
+	names[s] = true
+	local n = NormZoneName(s)
+	if n then normNames[n] = true end
+end
+
+local function HeaderMatchesZone(header, names, normNames)
+	if type(header) ~= "string" or issecretvalue(header) or header == "" then return false end
+	if names and names[header] then return true end
+	if normNames then
+		local n = NormZoneName(header)
+		if n and normNames[n] then return true end
+	end
+	return false
+end
+
+-- the names and map IDs this zone goes by: the game's zone text, your map, its zone ancestors, map group and micro-maps
 local function ZoneNames()
-	local names, maps = {}, {}
-	for _, fn in ipairs({ GetRealZoneText, GetZoneText }) do
+	local names, maps, normNames = {}, {}, {}
+	for _, fn in ipairs({ GetRealZoneText, GetZoneText, GetSubZoneText }) do
 		local z = fn and fn()
-		if type(z) == "string" and not issecretvalue(z) and z ~= "" then names[z] = true end
+		AddZoneName(names, normNames, z)
 	end
 	local best = C_Map.GetBestMapForUnit("player")
 	if type(best) == "number" and not issecretvalue(best) and best ~= 0 then
+		local zoneSeeds = {}
 		local function AddMap(id)
-			if type(id) ~= "number" or issecretvalue(id) or id == 0 then return end
+			if type(id) ~= "number" or issecretvalue(id) or id == 0 or maps[id] then return end
 			local info = C_Map.GetMapInfo(id)
 			if info and info.mapType and info.mapType >= Enum.UIMapType.Zone then
 				maps[id] = true
-				if type(info.name) == "string" and not issecretvalue(info.name) and info.name ~= "" then
-					names[info.name] = true
+				AddZoneName(names, normNames, info.name)
+				if info.mapType == Enum.UIMapType.Zone then
+					zoneSeeds[#zoneSeeds + 1] = id
 				end
 			end
 		end
-		AddMap(best)
-		AddMap(ZoneOf(best))
+		-- Walk up through any micro-map or nested Zone-in-Zone ancestors (stopping strictly below Continent).
+		local cur, guard = best, 0
+		while type(cur) == "number" and not issecretvalue(cur) and cur ~= 0 and guard < 12 do
+			local info = C_Map.GetMapInfo(cur)
+			if not info or not info.mapType or info.mapType < Enum.UIMapType.Zone then break end
+			AddMap(cur)
+			cur = info.parentMapID
+			guard = guard + 1
+		end
 		if C_Map.GetMapGroupID and C_Map.GetMapGroupMembersInfo then
-			local gid = C_Map.GetMapGroupID(best)
-			if type(gid) == "number" and not issecretvalue(gid) then
-				local ok, members = pcall(C_Map.GetMapGroupMembersInfo, gid)
-				if ok and type(members) == "table" then
-					for _, m in ipairs(members) do
-						if m and m.mapID then AddMap(m.mapID) end
+			local seenGroup = {}
+			local groupRoots = { best }
+			local zBest = ZoneOf(best)
+			if zBest and zBest ~= best then groupRoots[#groupRoots + 1] = zBest end
+			for _, rootID in ipairs(groupRoots) do
+				local gid = C_Map.GetMapGroupID(rootID)
+				if type(gid) == "number" and not issecretvalue(gid) and not seenGroup[gid] then
+					seenGroup[gid] = true
+					local ok, members = pcall(C_Map.GetMapGroupMembersInfo, gid)
+					if ok and type(members) == "table" then
+						for _, m in ipairs(members) do
+							if m and m.mapID then AddMap(m.mapID) end
+						end
+					end
+				end
+			end
+		end
+		if C_Map.GetMapChildrenInfo and Enum and Enum.UIMapType and Enum.UIMapType.Micro then
+			for _, zID in ipairs(zoneSeeds) do
+				local ok, children = pcall(C_Map.GetMapChildrenInfo, zID, Enum.UIMapType.Micro, true)
+				if ok and type(children) == "table" then
+					for _, child in ipairs(children) do
+						if child and child.mapID then AddMap(child.mapID) end
 					end
 				end
 			end
 		end
 	end
-	return names, maps
+	return names, maps, normNames
 end
 
 local function MapInZone(m, maps)
 	if type(m) ~= "number" or issecretvalue(m) or m == 0 then return false end
-	return (maps[m] or maps[ZoneOf(m) or 0]) and true or false
+	if maps[m] then return true end
+	local cur, guard = m, 0
+	while type(cur) == "number" and not issecretvalue(cur) and cur ~= 0 and guard < 12 do
+		local info = C_Map.GetMapInfo(cur)
+		if not info or not info.mapType or info.mapType < Enum.UIMapType.Zone then return false end
+		if maps[cur] then return true end
+		cur = info.parentMapID
+		guard = guard + 1
+	end
+	return false
 end
 
 local function IsZoneLevelMap(m)
@@ -80,81 +139,63 @@ local function IsZoneLevelMap(m)
 	return (info and info.mapType and info.mapType >= Enum.UIMapType.Zone) == true
 end
 
-local function QuestInZone(q, maps, header, names, inInstance, dungPins)
-	-- Pass ignoreWaypoints = true so Blizzard's cross-zone travel waypoints (boats, portals, zone gates)
-	-- in the player's current zone never falsely mark an out-of-zone quest as belonging to this zone.
-	local qMap = ns.QuestUiMapID and ns.QuestUiMapID(q, true) or 0
-	if MapInZone(qMap, maps) then return true, "blizzMap" end
-
-	local D = ns.DATA
-	local pins
-	if D and D.map then
-		local list = ns.PinsOfQuest and ns.PinsOfQuest(q)
-		if list and list[1] then
-			if #list > 1 and ns.PassesPlayerFilter then
-				local filtered = {}
-				for _, p in ipairs(list) do
-					if ns.PassesPlayerFilter(p) then filtered[#filtered + 1] = p end
-				end
-				pins = #filtered > 0 and filtered or list
-			else
-				pins = list
-			end
-		elseif ns.QuestPin then
-			local single = ns.QuestPin(q)
-			if single then pins = { single } end
-		end
-	end
-
-	-- Inside a dungeon/raid, keep quests belonging to that instance even when Blizzard or QuestieDB
-	-- maps their objectives to the outdoor entrance zone (D.map stores overworld zone/city uiMapIDs only).
-	if inInstance then
-		if pins and dungPins then
-			for _, i in ipairs(pins) do
-				if dungPins[i] then return true, "dungeon" end
-			end
-		end
-		if header and names and names[header] then return true, "dungeonHeader" end
-	end
-
-	-- When Blizzard's live client already resolves this quest to a specific different zone/city/dungeon
-	-- (e.g. Ironforge 1455 for Gnome Improvement), trust it and do not let QuestieDB's generic trade-good,
-	-- mining-vein, or chest objective pins pull the quest into an unrelated zone.
-	if IsZoneLevelMap(qMap) then
-		return false, "blizzOther"
-	end
-
-	-- Blizzard gave no specific zone map (qMap == 0 or continent-wide): fall back to QuestieDB objectives,
-	-- then the Quest Log zone header, then QuestieDB turn-in / starter map.
-	local hasMappedObj = false
-	if pins and D.obj then
-		for _, i in ipairs(pins) do
-			local objs = D.obj[i]
-			if objs and #objs > 0 then
-				for _, o in ipairs(objs) do
-					local om = D.map[o]
-					if om and om ~= 0 then
-						hasMappedObj = true
-						if MapInZone(om, maps) then return true, "obj" end
+local function BuildBlizzQuestsOnMap(maps)
+	local onMap = {}
+	if not (C_QuestLog and C_QuestLog.GetQuestsOnMap) then return onMap end
+	for mapID in pairs(maps) do
+		local ok, list = pcall(C_QuestLog.GetQuestsOnMap, mapID)
+		if ok and type(list) == "table" then
+			for _, info in ipairs(list) do
+				if type(info) == "table" then
+					local q = info.questID
+					if type(q) == "number" and not issecretvalue(q) and q ~= 0
+						and not (not issecretvalue(info.isQuestStart) and info.isQuestStart == true)
+						and not (not issecretvalue(info.isMapIndicatorQuest) and info.isMapIndicatorQuest == true) then
+						local m = info.mapID
+						if type(m) ~= "number" or issecretvalue(m) or m == 0 or MapInZone(m, maps) then
+							onMap[q] = true
+						end
 					end
 				end
 			end
 		end
 	end
-	if hasMappedObj then
-		return false, "objOther"
+	return onMap
+end
+
+local function QuestInZone(q, maps, header, names, normNames, inInstance, blizzOnMap, readyNow)
+	-- Strictly Blizzard live Quest Log & World Map data (zero QuestieDB dependencies):
+	-- 1. Primary quest map from Blizzard's Quest Log (ignoreWaypoints = true excludes cross-zone travel waypoints).
+	local qMap = ns.QuestUiMapID and ns.QuestUiMapID(q, true) or 0
+	if MapInZone(qMap, maps) then return true, "blizzMap" end
+
+	-- 2. Live per-map POIs from Blizzard's World Map (catches multi-zone quests whose primary map is
+	--    another zone while they also have an active objective POI in the player's current zone).
+	if blizzOnMap and blizzOnMap[q] then return true, "blizzObj" end
+
+	-- 2b. Additional Blizzard map highlights (e.g. quests highlighting a map different from GetQuestUiMapID).
+	if C_QuestLog and C_QuestLog.GetQuestAdditionalHighlights then
+		local ok, hlMap = pcall(C_QuestLog.GetQuestAdditionalHighlights, q)
+		if ok and MapInZone(hlMap, maps) then return true, "blizzHighlight" end
 	end
 
-	if header and names and names[header] then return true, "header" end
-	if pins then
-		for _, i in ipairs(pins) do
-			local e = D.endp and D.endp[i]
-			if e and e ~= 0 then
-				if MapInZone(D.map[e], maps) then return true, "endp" end
-			elseif MapInZone(D.map[i], maps) then
-				return true, "start"
-			end
-		end
+	-- 3. Inside a dungeon/raid, match quests filed under the instance's header in the Quest Log.
+	if inInstance and HeaderMatchesZone(header, names, normNames) then
+		return true, "dungeonHeader"
+	end
+
+	-- 4. Trust the player's live Quest Log zone header for in-progress quests (normalized case-insensitively
+	--    and stripping optional leading "the ", e.g. "The Hinterlands" <-> "Hinterlands").
+	if not readyNow and HeaderMatchesZone(header, names, normNames) then
+		return true, "header"
+	end
+
+	-- 5. Ready-to-turn-in quests defer to Blizzard's turn-in zone when known; otherwise fall back to header.
+	if IsZoneLevelMap(qMap) then
+		return false, "blizzOther"
+	end
+	if HeaderMatchesZone(header, names, normNames) then
+		return true, "header"
 	end
 	return false, "none"
 end
@@ -169,25 +210,36 @@ local movedOut = {}
 local movedOutDung = {}
 local lastHeaderOf = {}
 
+local function QuestHeader(q)
+	if issecretvalue(q) or type(q) ~= "number" or q == 0 then return nil end
+	local cached = lastHeaderOf[q]
+	if cached then return cached end
+	local hdr = ns.QuestHeader and ns.QuestHeader(q) or nil
+	if hdr then
+		lastHeaderOf[q] = hdr
+		return hdr
+	end
+	return nil
+end
+
 local function IsDungeon(q)
-	return ns.DungeonInfoForQuestID ~= nil and ns.DungeonInfoForQuestID(q, lastHeaderOf[q]) == true
+	return ns.DungeonInfoForQuestID ~= nil and ns.DungeonInfoForQuestID(q, QuestHeader(q)) == true
 end
 
 -- the quests in your log (plus any watched quests under collapsed/hidden Quest Log headers):
 -- all of them, the set that is this zone's, the ones ready to turn in, the in-progress dungeon quests
 -- (plus dungeon name/entrance pin metadata), zone names/maps, and match reasons
-local function LogQuests()
-	local names, maps = ZoneNames()
-	local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
-	local inInstance = curDung ~= nil
-	local dungPins
-	if curDung then
-		if type(curDung.instName) == "string" and curDung.instName ~= "" then names[curDung.instName] = true end
-		if curDung.dungeon then
-			if type(curDung.dungeon.name) == "string" and curDung.dungeon.name ~= "" then names[curDung.dungeon.name] = true end
-			if curDung.dungeon.quests and #curDung.dungeon.quests > 0 then
-				dungPins = {}
-				for _, qi in ipairs(curDung.dungeon.quests) do dungPins[qi] = true end
+local function LogQuests(needZone)
+	local names, maps, normNames, blizzOnMap, inInstance = {}, {}, {}, nil, false
+	if needZone then
+		names, maps, normNames = ZoneNames()
+		blizzOnMap = BuildBlizzQuestsOnMap(maps)
+		local curDung = ns.CurrentPlayerDungeon and ns.CurrentPlayerDungeon() or nil
+		inInstance = curDung ~= nil
+		if curDung then
+			AddZoneName(names, normNames, curDung.instName)
+			if curDung.dungeon then
+				AddZoneName(names, normNames, curDung.dungeon.name)
 			end
 		end
 	end
@@ -195,11 +247,15 @@ local function LogQuests()
 	local seen, headerOf = {}, {}
 	local qt = ns.db and ns.db.questTitles
 	local header
+	local collapsedCount = 0
 	local function ClassifyQuest(q, qHeader)
-		local inZ, why = QuestInZone(q, maps, qHeader, names, inInstance, dungPins)
-		if inZ then here[q] = true end
-		reasons[q] = why
-		if IsReady(q) then
+		local readyNow = IsReady(q)
+		if needZone then
+			local inZ, why = QuestInZone(q, maps, qHeader, names, normNames, inInstance, blizzOnMap, readyNow)
+			if inZ then here[q] = true end
+			reasons[q] = why
+		end
+		if readyNow then
 			ready[#ready + 1] = q
 			movedOutDung[q] = nil
 		else
@@ -220,6 +276,9 @@ local function LogQuests()
 		local info = ns.QuestInfo(idx)
 		if info then
 			if info.isHeader then
+				if not issecretvalue(info.isCollapsed) and info.isCollapsed == true then
+					collapsedCount = collapsedCount + 1
+				end
 				header = (type(info.title) == "string" and not issecretvalue(info.title) and info.title ~= "") and info.title or nil
 			elseif type(info.questID) == "number" and not issecretvalue(info.questID) and info.questID ~= 0 then
 				local q = info.questID
@@ -249,43 +308,79 @@ local function LogQuests()
 				local isBounty = C_QuestLog.IsQuestBounty and C_QuestLog.IsQuestBounty(q) == true
 				if not isTask and not isBounty and ns.QuestInLog(q) then
 					seen[q] = true
+					local qHdr = headerOf[q] or QuestHeader(q)
+					if qHdr then headerOf[q] = qHdr end
 					all[#all + 1] = q
-					ClassifyQuest(q, headerOf[q] or lastHeaderOf[q])
+					ClassifyQuest(q, qHdr)
 				end
 			end
 		end
 	end
-	return all, here, ready, dung, dungMeta, names, maps, reasons
+	return all, here, ready, dung, dungMeta, names, maps, reasons, headerOf, collapsedCount
 end
 
 ---------------------------------------------------------------------------
 -- Which quests Blizzard's tracker follows
 ---------------------------------------------------------------------------
 local function Watched(q) return ns.QuestWatched(q) end
+local function PinnedMap()
+	if type(ns.pinned) == "table" then return ns.pinned end
+	daves_mapCharDB = type(daves_mapCharDB) == "table" and daves_mapCharDB or {}
+	if type(daves_mapCharDB.pinned) ~= "table" then daves_mapCharDB.pinned = {} end
+	ns.pinned = daves_mapCharDB.pinned
+	return ns.pinned
+end
 
-local ourAdd = {}     -- [questID] = true: tracked by the zone tracking, not by you (QUEST_WATCH_LIST_CHANGED)
-local accepted = {}   -- [questID] = true: just accepted, tracked by the game's own autoQuestWatch, not by you
+local syncState = {
+	lastZoneKey = nil,
+	lastAreaKey = nil,
+	lastSubZone = nil,
+	wasOnTaxi = false,
+	manualUnwatched = {},  -- [questID] = true: user manually untracked this quest in the current zone
+	lastSyncedSet = {},    -- [questID] = true: quests seen during the last completed zone sync
+	lastSyncedHeader = {}, -- [questID] = header or false: Quest Log header at the last completed zone sync
+	lastReadySet = {},     -- [questID] = true: quests that were ready on the previous log scan
+	hasSyncedZone = false,
+	lastZoneSyncAt = 0,
+	addRetries = 0,
+	seq = 0,
+}
+
+local Queue   -- forward declaration for Pass 2 transient-add retry
+
+local ourAdd = {}     -- [questID] = token: tracked by the zone tracking, not by you (QUEST_WATCH_LIST_CHANGED)
+local ourRemove = {}  -- [questID] = token: untracked by the zone/section tracking, not manually by you
+local accepted = {}   -- [questID] = token: just accepted, tracked by the game's own autoQuestWatch, not by you
+local keepFocus = {}  -- [questID] = token: temporarily keep super-track across our own Unwatch()
+local function MarkTempFlag(tbl, q, ttl)
+	local tok = syncState.seq + 1
+	syncState.seq = tok
+	tbl[q] = tok
+	C_Timer.After(ttl or 2, function()
+		if tbl[q] == tok then tbl[q] = nil end
+	end)
+end
 -- untracks a quest, keeping its focus: Blizzard lets go of a focused quest when it's untracked (its
 -- QUEST_WATCH_LIST_CHANGED handler, Blizzard_QuestSuperTracking), and a focused quest moving to Ready to Turn In needs
 -- its focus most. Focused again after that event (QUEST_WATCH_LIST_CHANGED, below), unless you've focused another by then
-local keepFocus = {}
-function ns.KeepingFocus(q) return keepFocus[q] end   -- (Layer.lua: the focus at 0 for a moment, not let go)
+function ns.KeepingFocus(q) return keepFocus[q] ~= nil end   -- (Focus.lua: the focus at 0 for a moment, not let go)
 local function Unwatch(q)
 	if ns.SuperTrackedQuest() == q then
-		keepFocus[q] = true
-		C_Timer.After(2, function() keepFocus[q] = nil end)
+		MarkTempFlag(keepFocus, q, 2)
 	end
+	MarkTempFlag(ourRemove, q, 2)
 	ns.RemoveQuestWatch(q)
 end
 
 local function MoveReadyOut(ready)
 	if not ObjectiveTrackerFrame then return false end
+	local pinned = PinnedMap()
 	local moved = false
 	for _, q in ipairs(ready) do
 		if not movedOut[q] then
 			if Watched(q) then
 				movedOut[q] = true
-				ns.db.pinned[q] = nil
+				pinned[q] = nil
 				Unwatch(q)
 				moved = true
 			elseif not accepted[q] then
@@ -298,12 +393,13 @@ end
 
 local function MoveDungeonOut(dung)
 	if not ObjectiveTrackerFrame then return false end
+	local pinned = PinnedMap()
 	local moved = false
 	for _, q in ipairs(dung) do
 		if not movedOutDung[q] then
 			if Watched(q) then
 				movedOutDung[q] = true
-				ns.db.pinned[q] = nil
+				pinned[q] = nil
 				Unwatch(q)
 				moved = true
 			elseif not accepted[q] then
@@ -314,31 +410,85 @@ local function MoveDungeonOut(dung)
 	return moved
 end
 
-local function TrackZoneQuests()
+local function TrackZoneQuests(resetManual)
+	if ns.MigratePinnedIfReady then ns.MigratePinnedIfReady() end
+	if resetManual then
+		wipe(syncState.manualUnwatched)
+		syncState.addRetries = 0
+	end
 	local db = ns.db
-	local all, here, ready, dung, dungMeta, names = LogQuests()
-	local isReady, isDung = {}, {}
+	local pinned = PinnedMap()
+	local onTaxi = UnitOnTaxi and UnitOnTaxi("player") == true
+	local needZone = db.trackMyZone == true and not onTaxi
+	local all, here, ready, dung, dungMeta, names, _, _, headerOf = LogQuests(needZone)
+	local inLog, isReady, isDung = {}, {}, {}
+	for _, q in ipairs(all) do inLog[q] = true end
 	for _, q in ipairs(ready) do isReady[q] = true end
 	for _, q in ipairs(dung) do isDung[q] = true end
+	wipe(syncState.lastReadySet)
+	for q in pairs(isReady) do syncState.lastReadySet[q] = true end
+	-- Prune stale per-character pins only once the Quest Log is hydrated (and never drop a quest still in log under a collapsed header).
+	if #all > 0 then
+		for q in pairs(pinned) do
+			if (not inLog[q] and not ns.QuestInLog(q)) or isReady[q] or isDung[q] then
+				pinned[q] = nil
+			end
+		end
+	end
 	-- ready and dungeon quests live in their own collapsible sections: out of Blizzard's tracker, whatever the zone
 	MoveReadyOut(ready)
 	MoveDungeonOut(dung)
-	if not db.trackMyZone or UnitOnTaxi("player") then return ready, dung, dungMeta end   -- on a flight the landing comes back here
+	if not needZone then return ready, dung, dungMeta end   -- on a flight the landing comes back here
 	if not next(names) then return ready, dung, dungMeta end                               -- a loading screen: leave the tracker alone
+	-- Pass 1: remove out-of-zone quests first so watch slots are freed before adding current-zone quests.
 	for _, q in ipairs(all) do
-		-- the zone tracking ignores ready, dungeon, and pinned quests (a highlighted/focused quest from another zone still untracks unless pinned)
-		if not isReady[q] and not isDung[q] and not db.pinned[q] then
-			local watched = Watched(q)
-			if here[q] and not watched then
-				ourAdd[q] = true; C_Timer.After(2, function() ourAdd[q] = nil end)   -- its event, not a later one of yours
-				ns.AddQuestWatch(q)
-			elseif not here[q] and watched then ns.RemoveQuestWatch(q) end
+		if not isReady[q] and not isDung[q] and not here[q] then
+			if Watched(q) then
+				if not pinned[q] then
+					MarkTempFlag(ourRemove, q, 2)
+					ns.RemoveQuestWatch(q)
+				end
+			elseif pinned[q] then
+				-- Unwatched out-of-zone pin is stale; clear it so sidebar/tracker stay aligned.
+				pinned[q] = nil
+			end
 		end
+	end
+	-- Pass 2: add current-zone quests not manually untracked by the user in this zone.
+	-- Never skip a current-zone quest just because pinned[q] is set (a stale or pre-existing pin must not block tracking).
+	local maxWatches = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
+	local hadAddFail = false
+	for _, q in ipairs(all) do
+		if not isReady[q] and not isDung[q] and here[q] and not Watched(q) and not syncState.manualUnwatched[q] then
+			MarkTempFlag(ourAdd, q, 2)
+			local ok = ns.AddQuestWatch(q)
+			if not ok and not Watched(q) then
+				ourAdd[q] = nil
+				local curW = C_QuestLog.GetNumQuestWatches and C_QuestLog.GetNumQuestWatches() or 0
+				if type(curW) == "number" and not issecretvalue(curW) and curW < maxWatches then
+					hadAddFail = true
+				end
+			end
+		end
+	end
+	wipe(syncState.lastSyncedSet)
+	wipe(syncState.lastSyncedHeader)
+	for _, q in ipairs(all) do
+		syncState.lastSyncedSet[q] = true
+		syncState.lastSyncedHeader[q] = headerOf[q] or false
+	end
+	if #all > 0 then syncState.hasSyncedZone = true end
+	syncState.lastZoneSyncAt = GetTime()
+	if hadAddFail and syncState.addRetries < 3 and Queue then
+		syncState.addRetries = syncState.addRetries + 1
+		Queue(true, 1.0)
+	elseif not hadAddFail then
+		syncState.addRetries = 0
 	end
 	return ready, dung, dungMeta
 end
-ns.TrackZoneQuests = function()
-	local ready, dung, dungMeta = TrackZoneQuests()
+ns.TrackZoneQuests = function(resetManual)
+	local ready, dung, dungMeta = TrackZoneQuests(resetManual)
 	ns.UpdateReady(ready, dung, dungMeta)
 end
 
@@ -363,7 +513,7 @@ local CheckZoneAndTaxi  -- forward declaration: watcher checks taxi landing and 
 
 -- Pinned down: upright, in full colour. Not pinned: tipped over and grey, brighter under the mouse.
 local function PaintPin(b)
-	local on = ns.db.pinned[b.questID]
+	local on = PinnedMap()[b.questID]
 	b.icon:SetDesaturated(not on)
 	b.icon:SetRotation(on and 0 or math.rad(-40))
 	b.icon:SetAlpha(on and 1 or (b:IsMouseOver() and 1 or .6))
@@ -380,20 +530,23 @@ local function PinButton(n)
 	b:SetScript("OnClick", function(self)
 		local q = self.questID
 		if not q then return end
+		local pinned = PinnedMap()
 		if IsReady(q) or IsDungeon(q) then
-			ns.db.pinned[q] = nil
+			pinned[q] = nil
 			UpdatePins(false)
 			return
 		end
-		local nowPinned = not ns.db.pinned[q]
-		ns.db.pinned[q] = nowPinned or nil
+		local nowPinned = not pinned[q]
+		pinned[q] = nowPinned or nil
 		if ns.Sound then
 			ns.Sound(nowPinned and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF", true)
 		end
 		if not nowPinned then
+			syncState.manualUnwatched[q] = nil
 			if UnitOnTaxi and UnitOnTaxi("player") then
-				local _, here, _, _, _, names = LogQuests()
+				local _, here, _, _, _, names = LogQuests(true)
 				if ns.db.trackMyZone and next(names) and not here[q] and Watched(q) then
+					MarkTempFlag(ourRemove, q, 2)
 					ns.RemoveQuestWatch(q)
 				end
 			else
@@ -870,11 +1023,12 @@ local function Build()
 		ns.UpdateReady()
 	end)
 
-	local watcher, elapsed, zoneTick = CreateFrame("Frame"), 0, 0
+	local watcher, elapsed, zoneTick, groupTick = CreateFrame("Frame"), 0, 0, 0
 	watcher:SetScript("OnUpdate", function(_, dt)
 		elapsed = elapsed + dt
 		if elapsed < .1 then return end
 		zoneTick = zoneTick + elapsed
+		groupTick = groupTick + elapsed
 		elapsed = 0
 		Place()
 		UpdatePins()
@@ -883,6 +1037,10 @@ local function Build()
 			local pollZone = zoneTick >= 0.5
 			if pollZone then zoneTick = 0 end
 			CheckZoneAndTaxi(pollZone)
+		end
+		if groupTick >= 2.0 then
+			groupTick = 0
+			if ns.PollGroupQuestChanges then ns.PollGroupQuestChanges() end
 		end
 	end)
 end
@@ -1138,7 +1296,7 @@ end
 -- new quests re-decide the zone's tracking; quest log updates (an objective done) only move ready quests, so tracking
 -- a quest by hand in this zone isn't undone every time the log changes.
 local queued, queuedZone
-local function Queue(zone, delay)
+Queue = function(zone, delay)
 	queuedZone = queuedZone or zone
 	if queued then return end
 	queued = true
@@ -1156,8 +1314,6 @@ local function Queue(zone, delay)
 		end
 	end)
 end
-local lastZoneKey
-local wasOnTaxi = false
 local function ZoneKey()
 	local r = GetRealZoneText and GetRealZoneText()
 	local z = GetZoneText and GetZoneText()
@@ -1166,58 +1322,90 @@ local function ZoneKey()
 	return ((type(r) == "string" and not issecretvalue(r)) and r or "") .. "\1"
 		.. ((type(z) == "string" and not issecretvalue(z)) and z or "") .. "\1" .. b
 end
+local function ZoneAreaKey()
+	local r = GetRealZoneText and GetRealZoneText()
+	local b = C_Map.GetBestMapForUnit("player")
+	local z = (type(b) == "number" and not issecretvalue(b) and b ~= 0) and (ZoneOf(b) or b) or 0
+	return ((type(r) == "string" and not issecretvalue(r)) and r or "") .. "\1" .. z
+end
 local function NotifyTrackerZone()
 	if ns.db and ns.db.panelTab == "tracker" and not ns.db.trackerTrackedOnly and ns.OnLayerChanged then
 		ns.OnLayerChanged()
 	end
 end
-local function OnTaxiLanded()
-	lastZoneKey = ZoneKey()
-	ns.TrackZoneQuests()
+local function OnZoneTransition(delay, forceReset)
+	local k = ZoneKey()
+	local ak = ZoneAreaKey()
+	local areaChanged = forceReset == true or (syncState.lastAreaKey ~= nil and ak ~= syncState.lastAreaKey)
+	local sub = GetSubZoneText and GetSubZoneText()
+	syncState.lastZoneKey = k
+	syncState.lastAreaKey = ak
+	syncState.lastSubZone = (type(sub) == "string" and not issecretvalue(sub) and sub ~= "") and sub or nil
+	syncState.addRetries = 0
+	if areaChanged then
+		wipe(syncState.manualUnwatched)
+		wipe(syncState.lastSyncedHeader)
+		syncState.hasSyncedZone = false
+	end
+	if ns.NumQuestLogEntries() > 0 then
+		ns.TrackZoneQuests()
+	end
 	NotifyTrackerZone()
-	Queue(true, 0.8)
+	Queue(true, delay)
+end
+local function OnTaxiLanded()
+	OnZoneTransition(0.8, false)
 end
 CheckZoneAndTaxi = function(pollZone)
 	local onTaxi = (UnitOnTaxi and UnitOnTaxi("player") == true) or false
-	if wasOnTaxi and not onTaxi then
-		wasOnTaxi = false
+	if syncState.wasOnTaxi and not onTaxi then
+		syncState.wasOnTaxi = false
 		OnTaxiLanded()
 		return
 	end
-	wasOnTaxi = onTaxi
+	syncState.wasOnTaxi = onTaxi
 	if pollZone and not onTaxi and ns.db and ns.db.trackMyZone then
 		local k = ZoneKey()
-		if lastZoneKey and k ~= lastZoneKey then
-			lastZoneKey = k
-			ns.TrackZoneQuests()
-			NotifyTrackerZone()
-			Queue(true, 0.5)
-		elseif not lastZoneKey then
-			lastZoneKey = k
+		if syncState.lastZoneKey and k ~= syncState.lastZoneKey then
+			OnZoneTransition(0.5, false)
+		elseif not syncState.lastZoneKey then
+			syncState.lastZoneKey = k
+			syncState.lastAreaKey = ZoneAreaKey()
 		end
 	end
 end
 events.ZONE_CHANGED_NEW_AREA = function()
 	if UnitOnTaxi and UnitOnTaxi("player") then
-		wasOnTaxi = true
+		syncState.wasOnTaxi = true
 		return
 	end
-	lastZoneKey = ZoneKey()
-	ns.TrackZoneQuests()
-	NotifyTrackerZone()
-	Queue(true)
+	OnZoneTransition(1, false)
 end
 events.ZONE_CHANGED = function()
 	if UnitOnTaxi and UnitOnTaxi("player") then
-		wasOnTaxi = true
+		syncState.wasOnTaxi = true
 		return
 	end
 	local k = ZoneKey()
-	if k ~= lastZoneKey then
-		lastZoneKey = k
-		ns.TrackZoneQuests()
-		NotifyTrackerZone()
-		Queue(true)
+	if k ~= syncState.lastZoneKey then
+		OnZoneTransition(1, false)
+	elseif ns.db and ns.db.trackMyZone then
+		local sub = GetSubZoneText and GetSubZoneText()
+		local cleanSub = (type(sub) == "string" and not issecretvalue(sub) and sub ~= "") and sub or nil
+		if cleanSub ~= syncState.lastSubZone then
+			syncState.lastSubZone = cleanSub
+			if cleanSub then
+				local subNames, subNorm = {}, {}
+				AddZoneName(subNames, subNorm, cleanSub)
+				for q, hdr in pairs(lastHeaderOf) do
+					if HeaderMatchesZone(hdr, subNames, subNorm) and not Watched(q) and not syncState.manualUnwatched[q]
+						and ns.QuestInLog(q) and not IsReady(q) and not IsDungeon(q) then
+						Queue(true, 0.3)
+						break
+					end
+				end
+			end
+		end
 	end
 end
 events.ZONE_CHANGED_INDOORS = events.ZONE_CHANGED
@@ -1225,71 +1413,92 @@ events.ZONE_CHANGED_INDOORS = events.ZONE_CHANGED
 -- frame: DirtiableMixin), so it never shows the quests it is about to drop; then again a second later in case the
 -- quest log was still filling in.
 events.PLAYER_ENTERING_WORLD = function()
-	wasOnTaxi = (UnitOnTaxi and UnitOnTaxi("player") == true) or false
-	lastZoneKey = ZoneKey()
-	if ns.NumQuestLogEntries() > 0 then ns.TrackZoneQuests() end
-	NotifyTrackerZone()
-	Queue(true)
+	syncState.wasOnTaxi = (UnitOnTaxi and UnitOnTaxi("player") == true) or false
+	OnZoneTransition(1, true)
+end
+-- Trailing-edge coalesced catch-up whenever Blizzard's server populates/updates quest POIs (C_QuestLog.GetQuestsOnMap
+-- / GetQuestUiMapID). Per-quest manualUnwatched protects manual untracks, and TrackZoneQuests is idempotent.
+events.QUEST_POI_UPDATE = function()
+	if not (ns.db and ns.db.trackMyZone) then return end
+	if UnitOnTaxi and UnitOnTaxi("player") then return end
+	if queued and queuedZone then return end
+	local wait = math.max(0.3, 0.5 - (GetTime() - syncState.lastZoneSyncAt))
+	Queue(true, wait)
 end
 events.PLAYER_CONTROL_GAINED = function()
 	if UnitOnTaxi and UnitOnTaxi("player") then
-		wasOnTaxi = true
+		syncState.wasOnTaxi = true
 		Queue(true, 0.5)
-	elseif wasOnTaxi or ZoneKey() ~= lastZoneKey then
-		wasOnTaxi = false
+	elseif syncState.wasOnTaxi or ZoneKey() ~= syncState.lastZoneKey then
+		syncState.wasOnTaxi = false
 		OnTaxiLanded()
 	end
 end
 events.UNIT_EXITED_VEHICLE = function(_, unit)
 	if not issecretvalue(unit) and unit == "player" then
 		if UnitOnTaxi and UnitOnTaxi("player") then
-			wasOnTaxi = true
+			syncState.wasOnTaxi = true
 			Queue(true, 0.5)
-		elseif wasOnTaxi or ZoneKey() ~= lastZoneKey then
-			wasOnTaxi = false
+		elseif syncState.wasOnTaxi or ZoneKey() ~= syncState.lastZoneKey then
+			syncState.wasOnTaxi = false
 			OnTaxiLanded()
 		end
 	end
 end
 events.UPDATE_BONUS_ACTIONBAR = function()
-	if wasOnTaxi and not (UnitOnTaxi and UnitOnTaxi("player")) then
-		wasOnTaxi = false
+	if syncState.wasOnTaxi and not (UnitOnTaxi and UnitOnTaxi("player")) then
+		syncState.wasOnTaxi = false
 		OnTaxiLanded()
 	end
 end
 -- QUEST_ACCEPTED payload is questID (QuestLogDocumentation, QuestAccepted).
 events.QUEST_ACCEPTED = function(_, questID)
 	if questID then
+		local pinned = PinnedMap()
 		-- ObjectiveTrackerFrame's QUEST_ACCEPTED handler runs before ours and calls C_QuestLog.AddQuestWatch
 		-- synchronously, so QUEST_WATCH_LIST_CHANGED(questID, true) may already have set pinned[questID].
-		if not ourAdd[questID] then ns.db.pinned[questID] = nil end
+		if not ourAdd[questID] then pinned[questID] = nil end
+		syncState.manualUnwatched[questID] = nil
 		movedOut[questID] = nil
 		movedOutDung[questID] = nil
-		accepted[questID] = true
-		C_Timer.After(2, function() accepted[questID] = nil end)
+		MarkTempFlag(accepted, questID, 2)
 		if IsReady(questID) then
 			if MoveReadyOut({ questID }) then ns.UpdateReady() end
 		elseif IsDungeon(questID) then
 			if MoveDungeonOut({ questID }) then ns.UpdateReady() end
 		end
+		-- Late-POI catch-up: if the server streams POI data after the 0.3s sync without firing QUEST_POI_UPDATE.
+		C_Timer.After(1.5, function()
+			if ns.db and ns.db.trackMyZone and not (UnitOnTaxi and UnitOnTaxi("player"))
+				and ns.QuestInLog(questID) and not Watched(questID)
+				and not IsReady(questID) and not IsDungeon(questID)
+				and not syncState.manualUnwatched[questID] then
+				Queue(true, 0.2)
+			end
+		end)
 	end
 	Queue(true, .3)
 end
 events.QUEST_TURNED_IN = function() Queue(false, .3) end
 events.QUEST_REMOVED = function(_, q)
 	if q then
-		ns.db.pinned[q] = nil
+		PinnedMap()[q] = nil
+		syncState.manualUnwatched[q] = nil
+		syncState.lastSyncedSet[q] = nil
+		syncState.lastSyncedHeader[q] = nil
+		syncState.lastReadySet[q] = nil
 		movedOut[q] = nil
 		movedOutDung[q] = nil
 		lastHeaderOf[q] = nil
 		accepted[q] = nil
 		ourAdd[q] = nil
+		ourRemove[q] = nil
 	end
 	Queue(false, .3)
 end
--- A quest tracked or untracked. Untracked (by you, or moved to our sections): no longer pinned. Tracked by you
--- (the quest log, its shift-click, the map): pinned, so the zone tracking keeps it. Not when the zone tracking tracked
--- it, when the game did on accepting it (autoQuestWatch), or when it's ready to turn in (those aren't pinnable).
+-- A quest tracked or untracked. Untracked (by you, or moved to our sections): no longer pinned. Manual untracks
+-- record only that quest in syncState.manualUnwatched so subsequent POI/log syncs respect it without cancelling
+-- zone tracking for other quests. Tracked by you (quest log, shift-click, map): pinned and clears manualUnwatched.
 events.QUEST_WATCH_LIST_CHANGED = function(_, q, added)
 	if not q then return end
 	if added == false and keepFocus[q] then   -- (Unwatch: focused again, after Blizzard's handler for this has let it go)
@@ -1301,15 +1510,21 @@ events.QUEST_WATCH_LIST_CHANGED = function(_, q, added)
 		end)
 	end
 	if added == false then
-		ns.db.pinned[q] = nil
+		PinnedMap()[q] = nil
+		if ourRemove[q] then
+			ourRemove[q] = nil
+		elseif ns.QuestInLog(q) and not IsReady(q) and not IsDungeon(q) then
+			syncState.manualUnwatched[q] = true
+		end
 		Queue(false, .1)
 		return
 	end
 	if added ~= true then return end
+	syncState.manualUnwatched[q] = nil
 	if ourAdd[q] then ourAdd[q] = nil return end
 	if accepted[q] then accepted[q] = nil return end
 	local isDung = IsDungeon(q)
-	if ns.db.trackMyZone and not IsReady(q) and not isDung then ns.db.pinned[q] = true end
+	if ns.db.trackMyZone and not IsReady(q) and not isDung then PinnedMap()[q] = true end
 	if isDung or IsReady(q) then Queue(false, .1) end
 end
 -- A quest whose objective advances (QUEST_WATCH_UPDATE / QUEST_LOG_CRITERIA_UPDATE): if an untracked outdoor quest
@@ -1318,8 +1533,9 @@ end
 local function OnQuestAdvance(_, q)
 	if type(q) ~= "number" or issecretvalue(q) or q == 0 or not ns.QuestLogIndex(q) then return end
 	ourAdd[q], accepted[q] = nil, nil
+	syncState.manualUnwatched[q] = nil
 	if IsReady(q) then
-		ns.db.pinned[q] = nil
+		PinnedMap()[q] = nil
 		movedOutDung[q] = nil
 		local moved = MoveReadyOut({ q })
 		if moved or not Watched(q) then ns.UpdateReady() end
@@ -1332,21 +1548,42 @@ local function OnQuestAdvance(_, q)
 	end
 	if not Watched(q) then
 		if ns.AddQuestWatch(q) and ns.db.trackMyZone then
-			ns.db.pinned[q] = true
+			PinnedMap()[q] = true
 		end
 	end
 end
 events.QUEST_WATCH_UPDATE = OnQuestAdvance
 events.QUEST_LOG_CRITERIA_UPDATE = OnQuestAdvance
-events.QUEST_LOG_UPDATE = function()   -- an objective finished: the quest may be ready now, or a dungeon objective advanced
-	local _, _, ready, dung, dungMeta = LogQuests()
+events.QUEST_LOG_UPDATE = function()   -- an objective finished, login log hydrated, header changed, or a ready quest became incomplete
+	local all, _, ready, dung, dungMeta, _, _, _, headerOf = LogQuests()
+	if #all > 0 and ns.MigratePinnedIfReady then ns.MigratePinnedIfReady() end
+	local isReady = {}
+	for _, q in ipairs(ready) do isReady[q] = true end
+	local needZoneSync = false
+	if ns.db and ns.db.trackMyZone and not (UnitOnTaxi and UnitOnTaxi("player")) and #all > 0 then
+		if not syncState.hasSyncedZone then
+			needZoneSync = true
+		else
+			for _, q in ipairs(all) do
+				local curHdr = headerOf[q] or false
+				if not syncState.lastSyncedSet[q]
+					or (syncState.lastReadySet[q] and not isReady[q])
+					or (syncState.lastSyncedHeader[q] ~= nil and syncState.lastSyncedHeader[q] ~= curHdr) then
+					needZoneSync = true
+					break
+				end
+			end
+		end
+	end
+	wipe(syncState.lastReadySet)
+	for q in pairs(isReady) do syncState.lastReadySet[q] = true end
 	local moved = MoveReadyOut(ready)
 	if MoveDungeonOut(dung) then moved = true end
 	if moved then
 		ns.UpdateReady(ready, dung, dungMeta)
-		Queue(false, .3)
+		Queue(needZoneSync, .3)
 	else
-		Queue(false, #dung > 0 and .1 or .3)
+		Queue(needZoneSync, (#dung > 0 and not needZoneSync) and .1 or .3)
 	end
 end
 -- ScenarioObjectiveTracker runs first in ObjectiveTrackerFrame:Update() and calls ShouldShowMawBuffs(), which calls
@@ -1368,7 +1605,7 @@ end
 
 events.ADDON_LOADED = function(_, name)
 	if name == "Blizzard_MawBuffs" then GuardMawBuffs() end
-	if name == "Blizzard_ObjectiveTracker" then Queue(false, .3) end
+	if name == "Blizzard_ObjectiveTracker" then Queue(true, .3) end
 end
 
 ---------------------------------------------------------------------------
@@ -1424,37 +1661,57 @@ end
 local EVENTS = { "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "PLAYER_ENTERING_WORLD",
 	"PLAYER_CONTROL_GAINED", "UNIT_EXITED_VEHICLE", "UPDATE_BONUS_ACTIONBAR", "QUEST_ACCEPTED",
 	"QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
-	"QUEST_LOG_CRITERIA_UPDATE", "QUEST_LOG_UPDATE", "ADDON_LOADED" }
+	"QUEST_LOG_CRITERIA_UPDATE", "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "ADDON_LOADED" }
 function ns.InitTracker()   -- Core.lua, at PLAYER_LOGIN (before the first loading screen ends)
 	GuardMawBuffs()
 	for _, e in ipairs(EVENTS) do events:RegisterEvent(e) end
 end
 
--- /dmap zone: what the tracking sees, to check it in game
+-- /dmap zone [sync]: what the tracking sees (both watched and unwatched non-ready quests), to check it in game
 function ns.ReportZone()
-	local all, here, ready, dung, _, names, maps, reasons = LogQuests()
-	local isDung = {}
+	local all, here, ready, dung, _, names, maps, reasons, headerOf, collapsedCount = LogQuests(true)
+	local pinned = PinnedMap()
+	local isDung, isReady = {}, {}
 	for _, q in ipairs(dung) do isDung[q] = true end
+	for _, q in ipairs(ready) do isReady[q] = true end
 	local list, mapList = {}, {}
 	for n in pairs(names) do list[#list + 1] = n end
 	for id in pairs(maps) do mapList[#mapList + 1] = tostring(id) end
 	table.sort(list)
 	table.sort(mapList)
-	ns.Print(("track only my zone's quests: %s; on a flight: %s"):format(ns.db.trackMyZone and "on" or "off",
-		UnitOnTaxi("player") and "yes" or "no"))
-	ns.Print(("this zone: %s (maps: %s)"):format(#list > 0 and table.concat(list, ", ") or "(none)",
+	local numW = C_QuestLog.GetNumQuestWatches and C_QuestLog.GetNumQuestWatches() or 0
+	if issecretvalue(numW) or type(numW) ~= "number" then numW = 0 end
+	local maxW = (Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES) or 25
+	local sub = GetSubZoneText and GetSubZoneText()
+	local subTxt = (type(sub) == "string" and not issecretvalue(sub) and sub ~= "") and sub or "-"
+	ns.Print(("track only my zone's quests: %s; on a flight: %s; synced: %s; watches: %d/%d%s"):format(
+		ns.db.trackMyZone and "on" or "off",
+		UnitOnTaxi("player") and "yes" or "no",
+		syncState.hasSyncedZone and "yes" or "no",
+		numW, maxW,
+		(collapsedCount and collapsedCount > 0) and ("; collapsed headers: " .. collapsedCount) or ""))
+	ns.Print(("this zone: %s (subzone: %s; maps: %s)"):format(
+		#list > 0 and table.concat(list, ", ") or "(none)",
+		subTxt,
 		#mapList > 0 and table.concat(mapList, ", ") or "none"))
 	local mine = {}
-	for _, q in ipairs(all) do if here[q] and not isDung[q] then mine[#mine + 1] = ns.QuestTitle(q) or tostring(q) end end
+	for _, q in ipairs(all) do if here[q] and not isDung[q] and not isReady[q] then mine[#mine + 1] = ns.QuestTitle(q) or tostring(q) end end
 	ns.Print(("your log: %d quests, %d for this zone%s; %d dungeon; %d ready to turn in"):format(#all, #mine,
 		#mine > 0 and (": " .. table.concat(mine, ", ")) or "", #dung, #ready))
 	for _, q in ipairs(all) do
-		if Watched(q) then
+		local watched = Watched(q)
+		if watched or not isReady[q] then
 			local qMap = ns.QuestUiMapID and ns.QuestUiMapID(q, true) or 0
-			ns.Print(("  watched: %s (#%d) - here=%s (%s), dung=%s, pinned=%s, ready=%s, map=%d"):format(
+			local qMapInfo = qMap ~= 0 and C_Map.GetMapInfo(qMap) or nil
+			local qMapLabel = (qMapInfo and type(qMapInfo.name) == "string" and not issecretvalue(qMapInfo.name) and qMapInfo.name ~= "")
+				and (qMap .. " " .. qMapInfo.name) or tostring(qMap)
+			ns.Print(("  %s: %s (#%d) - here=%s (%s), hdr=%s, dung=%s, pinned=%s, ready=%s, manual=%s, map=%s"):format(
+				watched and "watched" or "unwatched",
 				ns.QuestTitle(q) or "?", q, here[q] and "yes" or "no", reasons[q] or "?",
-				isDung[q] and "yes" or "no", (ns.db.pinned and ns.db.pinned[q]) and "yes" or "no",
-				IsReady(q) and "yes" or "no", qMap))
+				headerOf[q] or lastHeaderOf[q] or "-",
+				isDung[q] and "yes" or "no", pinned[q] and "yes" or "no",
+				isReady[q] and "yes" or "no",
+				syncState.manualUnwatched[q] and "yes" or "no", qMapLabel))
 		end
 	end
 end

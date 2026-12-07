@@ -434,7 +434,7 @@ function ns.DisarmPinMode()
 	if stitch and stitch.SetPinMode then
 		stitch.SetPinMode(false)
 	end
-	if pinBtn and pinBtn.isActive and pinBtn.SetActive then
+	if not InCombatLockdown() and pinBtn and pinBtn.isActive and pinBtn.SetActive then
 		pinBtn:SetActive(false)
 	end
 end
@@ -450,7 +450,7 @@ function ns.TogglePinMode(rightClick)
 	local on = not ns.PinModeActive()
 	if stitch and stitch.SetPinMode then
 		stitch.SetPinMode(on)
-	elseif pinBtn and pinBtn.SetActive then
+	elseif not InCombatLockdown() and pinBtn and pinBtn.SetActive then
 		pinBtn:SetActive(on)
 	end
 	ns.Sound(on and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
@@ -461,10 +461,10 @@ function ns.IsDungeonViewShown()
 	return (stitch and stitch.DungeonViewShown and stitch.DungeonViewShown()) == true
 end
 
-function ns.CloseDungeonView()
+function ns.CloseDungeonView(quiet)
 	local stitch = ns.StitchWorld()
 	if ns.IsDungeonViewShown() and stitch and stitch.CloseDungeonView then
-		stitch.CloseDungeonView()
+		stitch.CloseDungeonView(quiet)
 		return true
 	end
 	return false
@@ -475,9 +475,19 @@ function ns.HasCurrentInstanceMap()
 	return (stitch and stitch.HasCurrentInstanceMap and stitch.HasCurrentInstanceMap()) == true
 end
 
-function ns.OpenCurrentInstanceMap()
+function ns.OpenCurrentInstanceMap(quiet)
 	local stitch = ns.StitchWorld()
-	return (stitch and stitch.OpenCurrentInstance and stitch.OpenCurrentInstance()) == true
+	return (stitch and stitch.OpenCurrentInstance and stitch.OpenCurrentInstance(quiet)) == true
+end
+
+function ns.HasDungeonMap(instID, dungName)
+	local stitch = ns.StitchWorld()
+	return (stitch and stitch.HasDungeonMap and stitch.HasDungeonMap(instID, dungName)) == true
+end
+
+function ns.OpenDungeonView(instID, dungName, quiet)
+	local stitch = ns.StitchWorld()
+	return (stitch and stitch.OpenDungeonView and stitch.OpenDungeonView(instID, dungName, quiet)) == true
 end
 
 function ns.OpenInstancePin(i, anchor, title, onlyDungeonView)
@@ -535,6 +545,13 @@ function ns.DungeonBossFloor(instID, dungName, bossName)
 		return stitch.DungeonBossFloor(instID, dungName, bossName)
 	end
 	return nil, 0, false, 0, nil
+end
+
+function ns.RedrawDungeonBossPins()
+	local stitch = ns.StitchWorld()
+	if stitch and stitch.RedrawBossPins then
+		stitch.RedrawBossPins()
+	end
 end
 
 ---------------------------------------------------------------------------

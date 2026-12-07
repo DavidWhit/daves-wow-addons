@@ -95,6 +95,9 @@ REQUIRED_FILES = (
     "support/Forever/Zones/areaIdToUiMapId.lua",
     "support/Forever/Zones/dungeons.lua",
     "support/Forever/DropTables/classicItemDrops.lua",
+    "support/Forever/DropTables/itemDropCorrections.lua",
+    "support/Forever/QuestXP/xpDB-classic.lua",
+    "support/Forever/QuestXP/xpDB-traces.lua",
 )
 
 GROUPS = (
@@ -580,7 +583,6 @@ def load_questiedb(qdb_root: str):
     npcs = parse_raw("data/Forever/foreverNpcDB.lua")
     objs = parse_raw("data/Forever/foreverObjectDB.lua")
     items = parse_raw("data/Forever/foreverItemDB.lua")
-    item_drops = parse_raw("support/Forever/DropTables/classicItemDrops.lua")
 
     def parse_corr(rel: str, fn_name: str = "Load") -> dict:
         txt = open(os.path.join(qdb_root, "src", "corrections", "Forever", *rel.split("/")), encoding="utf-8").read()
@@ -592,6 +594,8 @@ def load_questiedb(qdb_root: str):
         if not rm:
             return {}
         local_env = dict(corr_env)
+        for zk, zv in enums["zoneIDs"].items():
+            local_env.setdefault(zk, zv)
         for lm in re.finditer(r"local\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\n-]+)", body[:rm.start()]):
             try:
                 local_env[lm.group(1)] = LuaExprParser(lm.group(2).strip(), local_env).parse_expr()
@@ -623,6 +627,95 @@ def load_questiedb(qdb_root: str):
     for rel, fn, target_db, smap, no_new, no_ov in layers:
         apply_corrections(target_db, parse_corr(rel, fn), smap, no_new=no_new, no_overwrite=no_ov)
 
+    # Drop tables (Questie Forever hierarchy: manual Era corrections > cmangosData > wowheadData),
+    # strictly filtered to Forever items & NPCs so non-Forever entries never leak in.
+    drops_txt = open(os.path.join(qdb_root, "support", "Forever", "DropTables", "classicItemDrops.lua"), encoding="utf-8").read()
+    wh_m = re.search(r"wowheadData\s*=\s*\[\[return\s*(\{[\s\S]*?\})\]\]", drops_txt)
+    cm_m = re.search(r"cmangosData\s*=\s*\[\[return\s*(\{[\s\S]*?\})\]\]", drops_txt)
+    wh_drops = LuaExprParser(wh_m.group(1), {}).parse_table() if wh_m else {}
+    cm_drops = LuaExprParser(cm_m.group(1), {}).parse_table() if cm_m else {}
+
+    corr_drops_txt = open(os.path.join(qdb_root, "support", "Forever", "DropTables", "itemDropCorrections.lua"), encoding="utf-8").read()
+    corr_drops_m = re.search(r"QuestieItemDropCorrections\.Era\s*=\s*(\{[\s\S]*)", corr_drops_txt)
+    drop_keys_env = {"DropKeys": {"WOWHEAD": -1, "PSERVER": -2}, "DropDB": {"correctionKeys": {"WOWHEAD": -1, "PSERVER": -2}}}
+    corr_drops = LuaExprParser(corr_drops_m.group(1), drop_keys_env).parse_table() if corr_drops_m else {}
+
+    item_drops: dict[int, dict[int, float]] = {}
+    drop_meta = {"wh": 0, "cm": 0, "corr_num": 0, "corr_ref": 0}
+    for iid in set(wh_drops.keys()) | set(cm_drops.keys()) | set(corr_drops.keys()):
+        if not isinstance(iid, int) or iid not in items:
+            continue
+        merged_i: dict[int, float] = {}
+        wh_i = wh_drops.get(iid)
+        if isinstance(wh_i, dict):
+            for nid, rate in wh_i.items():
+                if isinstance(nid, int) and nid in npcs and isinstance(rate, (int, float)) and rate > 0:
+                    merged_i[nid] = float(rate)
+                    drop_meta["wh"] += 1
+        cm_i = cm_drops.get(iid)
+        if isinstance(cm_i, dict):
+            for nid, rate in cm_i.items():
+                if isinstance(nid, int) and nid in npcs and isinstance(rate, (int, float)) and rate > 0:
+                    merged_i[nid] = float(rate)
+                    drop_meta["cm"] += 1
+        co_i = corr_drops.get(iid)
+        if isinstance(co_i, dict):
+            for nid, val in co_i.items():
+                if not isinstance(nid, int) or nid not in npcs or not isinstance(val, (int, float)):
+                    continue
+                if val >= 0:
+                    if val == 0:
+                        merged_i.pop(nid, None)
+                    else:
+                        merged_i[nid] = float(val)
+                    drop_meta["corr_num"] += 1
+                elif val == -1 and isinstance(wh_i, dict) and isinstance(wh_i.get(nid), (int, float)) and wh_i[nid] > 0:
+                    merged_i[nid] = float(wh_i[nid])
+                    drop_meta["corr_ref"] += 1
+                elif val == -2 and isinstance(cm_i, dict) and isinstance(cm_i.get(nid), (int, float)) and cm_i[nid] > 0:
+                    merged_i[nid] = float(cm_i[nid])
+                    drop_meta["corr_ref"] += 1
+        if merged_i:
+            item_drops[iid] = merged_i
+
+    # QuestXP (Forever-verified): prefer live Forever traces (xpDB-traces.lua), falling back to
+    # xpDB-classic.lua ONLY when the quest exists in Forever AND its Classic level matches Forever's level.
+    xp_classic_txt = open(os.path.join(qdb_root, "support", "Forever", "QuestXP", "xpDB-classic.lua"), encoding="utf-8").read()
+    xp_cm = re.search(r"QuestXP\.db\s*=\s*(\{[\s\S]*)", xp_classic_txt)
+    xp_classic_raw = LuaExprParser(xp_cm.group(1), {}).parse_table() if xp_cm else {}
+    xp_traces_txt = open(os.path.join(qdb_root, "support", "Forever", "QuestXP", "xpDB-traces.lua"), encoding="utf-8").read()
+    xp_traces_raw: dict[int, tuple[int, int]] = {}
+    for tm in re.finditer(r"QuestXP\.db\[(\d+)\]\s*=\s*\{\s*(-?\d+)\s*,\s*(-?\d+)\s*\}", xp_traces_txt):
+        xp_traces_raw[int(tm.group(1))] = (int(tm.group(2)), int(tm.group(3)))
+
+    quest_xp: dict[int, tuple[int, int]] = {}
+    xp_meta = {"trace": 0, "classic_ok": 0, "classic_skip_lvl": 0, "zero_trace": 0}
+    for qid, q in quests.items():
+        if not isinstance(qid, int):
+            continue
+        req_l = q.get(4) if isinstance(q.get(4), int) else 0
+        q_lvl = q.get(5) if isinstance(q.get(5), int) else req_l
+        if q_lvl < 0:
+            q_lvl = req_l
+        if qid in xp_traces_raw:
+            tlvl, txp = xp_traces_raw[qid]
+            if tlvl > 0 and txp > 0:
+                quest_xp[qid] = (tlvl, txp)
+                xp_meta["trace"] += 1
+                continue
+            elif txp == 0:
+                xp_meta["zero_trace"] += 1
+        c_ent = xp_classic_raw.get(qid)
+        if isinstance(c_ent, dict):
+            clvl = c_ent.get(1)
+            cxp = c_ent.get(2)
+            if isinstance(clvl, int) and isinstance(cxp, int) and clvl > 0 and cxp > 0:
+                if q_lvl <= 0 or clvl == q_lvl:
+                    quest_xp[qid] = (clvl, cxp)
+                    xp_meta["classic_ok"] += 1
+                else:
+                    xp_meta["classic_skip_lvl"] += 1
+
     area_txt = open(os.path.join(qdb_root, "support", "Forever", "Zones", "areaIdToUiMapId.lua"), encoding="utf-8").read()
     blocks = re.findall(r"\[\[return\s*(\{[\s\S]*?\})\]\]", area_txt)
     area_to_uimap = LuaExprParser(blocks[1], {}).parse_table()
@@ -633,7 +726,7 @@ def load_questiedb(qdb_root: str):
     dm = re.search(r"local\s+dungeons\s*=\s*(\{[\s\S]*\})", dung_head)
     dungeons = LuaExprParser(dm.group(1), {}).parse_table() if dm else {}
 
-    return quests, npcs, objs, items, item_drops, area_to_uimap, dungeons
+    return quests, npcs, objs, items, item_drops, quest_xp, area_to_uimap, dungeons, drop_meta, xp_meta
 
 
 # ---------------------------------------------------------------------------
@@ -673,31 +766,31 @@ SEASONAL_SORT_KEYS = {-404, -402, -378, -376, -375, -374, -370, -369, -366, -364
 FOREVER_DUNGEONS = (
     {"name": "Ragefire Chasm", "lo": 13, "hi": 18, "raid": False, "zones": ((1454, 52.6, 49.0),), "zos": (2437,), "phrases": ("ragefire chasm",)},
     {"name": "The Hall of Thanes", "lo": 13, "hi": 20, "raid": False, "zones": ((1455, 27.7, 47.9),), "zos": (16919,), "phrases": ("hall of thanes",)},
-    {"name": "Ruins of Lordaeron", "lo": 15, "hi": 22, "raid": False, "zones": ((1458, 72.5, 11.4), (1420, 61.8, 65.0)), "zos": (16611,), "phrases": ("ruins of lordaeron",)},
+    {"name": "Ruins of Lordaeron", "lo": 15, "hi": 22, "raid": False, "zones": ((1458, 72.5, 11.4), (1420, 61.8, 65.0)), "zos": (16611, 16612, 16614, 16615, 16617), "phrases": ("ruins of lordaeron",)},
     {"name": "Wailing Caverns", "lo": 15, "hi": 24, "raid": False, "zones": ((1413, 46.0, 36.5),), "zos": (718,), "phrases": ("wailing caverns",)},
     {"name": "The Deadmines", "lo": 17, "hi": 26, "raid": False, "zones": ((1436, 42.5, 71.7),), "zos": (1581, 10029), "phrases": ("deadmines",)},
     {"name": "Shadowfang Keep", "lo": 20, "hi": 30, "raid": False, "zones": ((1421, 44.8, 67.8),), "zos": (209, 10014, 10015, 10016, 10017, 10018, 10019), "phrases": ("shadowfang keep",)},
     {"name": "Blackfathom Deeps", "lo": 24, "hi": 32, "raid": False, "zones": ((1440, 14.5, 14.2),), "zos": (719, 10020, 10021), "phrases": ("blackfathom deeps",)},
     {"name": "Stormwind Stockade", "lo": 24, "hi": 32, "raid": False, "zones": ((1453, 52.4, 70.0),), "zos": (717,), "phrases": ("the stockade", "stormwind stockade")},
-    {"name": "Excavation Site: Wetlands", "lo": 26, "hi": 33, "raid": False, "zones": ((1437, 47.8, 56.2),), "zos": (16732,), "phrases": ("excavation site: wetlands", "wetlands excavation site")},
-    {"name": "City of Dalaran", "lo": 28, "hi": 35, "raid": False, "zones": ((1416, 8.5, 59.3),), "zos": (16544,), "phrases": ("inside the city of dalaran", "from the city of dalaran", "in the city of dalaran")},
+    {"name": "Excavation Site: Wetlands", "lo": 26, "hi": 33, "raid": False, "zones": ((1437, 47.8, 56.2),), "zos": (16732, 16877, 16878, 16879, 16880), "phrases": ("excavation site: wetlands", "wetlands excavation site")},
+    {"name": "City of Dalaran", "lo": 28, "hi": 35, "raid": False, "zones": ((1416, 8.5, 59.3),), "zos": (16544, 16558, 16559, 16560, 16562), "phrases": ("inside the city of dalaran", "from the city of dalaran", "in the city of dalaran")},
     {"name": "Gnomeregan", "lo": 29, "hi": 38, "raid": False, "zones": ((1426, 24.3, 39.8),), "zos": (721, 133, 10030, 10031, 10032), "phrases": ("gnomeregan",)},
     {"name": "Razorfen Kraul", "lo": 29, "hi": 38, "raid": False, "zones": ((1413, 42.9, 90.2),), "zos": (491, 1717), "phrases": ("razorfen kraul",)},
     {"name": "Scarlet Monastery", "lo": 30, "hi": 46, "raid": False, "zones": ((1420, 82.6, 33.8),), "zos": (796, 6109, 6386, 10008, 10009, 10010), "phrases": ("scarlet monastery",)},
-    {"name": "The Drowned City", "lo": 35, "hi": 42, "raid": False, "zones": ((1434, 21.3, 27.8),), "zos": (), "phrases": ("drowned city",)},
+    {"name": "The Drowned City", "lo": 35, "hi": 42, "raid": False, "zones": ((1434, 21.3, 27.8),), "zos": (16550,), "phrases": ("drowned city",)},
     {"name": "Razorfen Downs", "lo": 37, "hi": 46, "raid": False, "zones": ((1413, 49.0, 93.9),), "zos": (722, 1316), "phrases": ("razorfen downs",)},
-    {"name": "Krol'dok Stronghold", "lo": 40, "hi": 47, "raid": False, "zones": ((2548, 37.5, 37.3),), "zos": (), "phrases": ("krol'dok stronghold", "krol'dok no more")},
+    {"name": "Krol'dok Stronghold", "lo": 40, "hi": 47, "raid": False, "zones": ((2548, 37.5, 37.3),), "zos": (16842, 17780), "phrases": ("krol'dok stronghold", "krol'dok no more")},
     {"name": "Uldaman", "lo": 41, "hi": 51, "raid": False, "zones": ((1418, 44.6, 12.1),), "zos": (1337, 1517, 10033), "phrases": ("uldaman",)},
     {"name": "Zul'Farrak", "lo": 44, "hi": 54, "raid": False, "zones": ((1446, 38.7, 20.1),), "zos": (1176, 978), "phrases": ("zul'farrak",)},
     {"name": "Maraudon", "lo": 46, "hi": 55, "raid": False, "zones": ((1443, 29.1, 62.5),), "zos": (2100, 10000), "phrases": ("maraudon",)},
-    {"name": "Alcaz Prison", "lo": 48, "hi": 55, "raid": False, "zones": ((1445, 75.3, 14.1),), "zos": (), "phrases": ("alcaz prison",)},
+    {"name": "Alcaz Prison", "lo": 48, "hi": 55, "raid": False, "zones": ((1445, 75.3, 14.1),), "zos": (16620,), "phrases": ("alcaz prison",)},
     {"name": "Sunken Temple", "lo": 50, "hi": 60, "raid": False, "zones": ((1435, 69.9, 53.5),), "zos": (1477, 1417), "phrases": ("temple of atal'hakkar", "sunken temple")},
     {"name": "Blackrock Depths", "lo": 52, "hi": 60, "raid": False, "zones": ((1427, 34.8, 85.3), (1428, 29.4, 38.3)), "zos": (1584, 1585), "phrases": ("blackrock depths",)},
     {"name": "Dire Maul", "lo": 54, "hi": 60, "raid": False, "zones": ((1444, 59.2, 45.1),), "zos": (2557, 10022, 10023, 10024, 10025, 10026, 10027), "phrases": ("dire maul",)},
-    {"name": "Blackmaw Hold", "lo": 55, "hi": 60, "raid": False, "zones": ((1447, 38.6, 33.2),), "zos": (), "phrases": ("blackmaw hold", "varrox bleakhoof")},
+    {"name": "Blackmaw Hold", "lo": 55, "hi": 60, "raid": False, "zones": ((1447, 38.6, 33.2),), "zos": (16554,), "phrases": ("blackmaw hold", "varrox bleakhoof")},
     {"name": "Blackrock Spire", "lo": 55, "hi": 60, "raid": False, "zones": ((1427, 34.8, 85.3), (1428, 29.4, 38.3)), "zos": (1583, 10003, 10004, 10005, 10006, 10007), "phrases": ("blackrock spire",)},
     {"name": "Scholomance", "lo": 58, "hi": 60, "raid": False, "zones": ((1422, 69.7, 73.2),), "zos": (2057, 10011, 10012, 10013), "phrases": ("scholomance",)},
-    {"name": "Shaper's Terrace", "lo": 58, "hi": 60, "raid": False, "zones": ((1449, 48.1, 6.1),), "zos": (16985,), "phrases": ("shaper's terrace",)},
+    {"name": "Shaper's Terrace", "lo": 58, "hi": 60, "raid": False, "zones": ((1449, 48.1, 6.1),), "zos": (16985, 16667), "phrases": ("shaper's terrace",)},
     {"name": "Stratholme", "lo": 58, "hi": 60, "raid": False, "zones": ((1423, 26.5, 10.4),), "zos": (2017, 10001), "phrases": ("stratholme",)},
     {"name": "Molten Core", "lo": 60, "hi": 60, "raid": True, "zones": ((1427, 34.8, 85.3), (1428, 29.4, 38.3)), "zos": (2717,), "phrases": ("molten core",)},
     {"name": "Onyxia's Lair", "lo": 60, "hi": 60, "raid": True, "zones": ((1445, 52.6, 76.8),), "zos": (2159,), "phrases": ("onyxia's lair",)},
@@ -709,7 +802,246 @@ FOREVER_DUNGEONS = (
 )
 
 
-def build_model(quests, npcs, objs, items, item_drops, area_to_uimap, dungeons):
+CITY_MAPS = {1453, 1454, 1455, 1456, 1457, 1458}
+NO_SKIN_MAPS = CITY_MAPS | {1450, 1459}  # Cities, Moonglade sanctuary, Alterac Valley BG
+
+ORE_NODE_MAP = {
+    "poor copper vein": "Copper",
+    "copper vein": "Copper",
+    "tin vein": "Tin",
+    "silver vein": "Silver",
+    "ooze covered silver vein": "Silver",
+    "iron deposit": "Iron",
+    "gold vein": "Gold",
+    "ooze covered gold vein": "Gold",
+    "mithril deposit": "Mithril",
+    "ooze covered mithril deposit": "Mithril",
+    "truesilver deposit": "Truesilver",
+    "ooze covered truesilver deposit": "Truesilver",
+    "dark iron deposit": "Dark Iron",
+    "small thorium vein": "Small Thorium",
+    "ooze covered thorium vein": "Small Thorium",
+    "rich thorium vein": "Rich Thorium",
+    "ooze covered rich thorium vein": "Rich Thorium",
+    "heavy thorium vein": "Heavy Thorium",
+}
+ORE_TIER_ORDER = (
+    "Copper", "Tin", "Silver", "Iron", "Gold", "Mithril",
+    "Truesilver", "Dark Iron", "Small Thorium", "Rich Thorium", "Heavy Thorium",
+)
+ORE_RARE_SINGLE = {"Dark Iron", "Heavy Thorium"}
+
+HERB_NODE_MAP = {
+    "wilted peacebloom": "Peacebloom",
+    "peacebloom": "Peacebloom",
+    "stunted silverleaf": "Silverleaf",
+    "silverleaf": "Silverleaf",
+    "earthroot": "Earthroot",
+    "mageroyal": "Mageroyal",
+    "briarthorn": "Briarthorn",
+    "stranglekelp": "Stranglekelp",
+    "bruiseweed": "Bruiseweed",
+    "wild steelbloom": "Wild Steelbloom",
+    "grave moss": "Grave Moss",
+    "kingsblood": "Kingsblood",
+    "liferoot": "Liferoot",
+    "fadeleaf": "Fadeleaf",
+    "goldthorn": "Goldthorn",
+    "khadgar's whisker": "Khadgar's Whisker",
+    "wintersbite": "Wintersbite",
+    "firebloom": "Firebloom",
+    "purple lotus": "Purple Lotus",
+    "arthas' tears": "Arthas' Tears",
+    "sungrass": "Sungrass",
+    "blindweed": "Blindweed",
+    "ghost mushroom": "Ghost Mushroom",
+    "gromsblood": "Gromsblood",
+    "golden sansam": "Golden Sansam",
+    "dreamfoil": "Dreamfoil",
+    "mountain silversage": "Mountain Silversage",
+    "plaguebloom": "Plaguebloom",
+    "icecap": "Icecap",
+    "black lotus": "Black Lotus",
+    "demonsage": "Demonsage",
+    "marefoil": "Marefoil",
+}
+HERB_TIER_ORDER = (
+    "Peacebloom", "Silverleaf", "Earthroot", "Mageroyal", "Briarthorn", "Stranglekelp",
+    "Bruiseweed", "Wild Steelbloom", "Grave Moss", "Kingsblood", "Liferoot", "Fadeleaf",
+    "Goldthorn", "Khadgar's Whisker", "Wintersbite", "Firebloom", "Purple Lotus",
+    "Arthas' Tears", "Sungrass", "Blindweed", "Ghost Mushroom", "Gromsblood",
+    "Golden Sansam", "Dreamfoil", "Mountain Silversage", "Plaguebloom", "Icecap",
+    "Black Lotus", "Demonsage", "Marefoil",
+)
+HERB_RARE_SINGLE = {"Black Lotus", "Ghost Mushroom", "Grave Moss", "Demonsage", "Marefoil"}
+
+SKIN_SPECIAL_BY_MAP = {
+    1428: ("Black Dragonscale",),
+    1435: ("Green Dragonscale",),
+    1444: ("Chimera Leather",),
+    1447: ("Blue Dragonscale",),
+    1449: ("Devilsaur Leather",),
+    1452: ("Frostsaber Leather", "Chimera Leather"),
+}
+
+# Curated Classic / WoW: Forever per-zone fishing pools & signature catches (dry zones omitted).
+ZONE_FISHING = {
+    1411: "Brilliant Smallfish, Slitherskin Mackerel, Longjaw Mud Snapper",
+    1412: "Brilliant Smallfish, Longjaw Mud Snapper",
+    1413: "Deviate Fish, Oily Blackmouth, Firefin Snapper, Longjaw Mud Snapper",
+    1416: "Bristle Whisker Catfish, Mithril Head Trout",
+    1417: "Oily Blackmouth, Firefin Snapper, Bristle Whisker Catfish",
+    1420: "Brilliant Smallfish, Slitherskin Mackerel, Longjaw Mud Snapper",
+    1421: "Oily Blackmouth, Sagefish, Longjaw Mud Snapper",
+    1422: "Nightfin Snapper, Sunscale Salmon, Whitescale Salmon",
+    1423: "Nightfin Snapper, Sunscale Salmon, Whitescale Salmon",
+    1424: "Oily Blackmouth, Sagefish, Firefin Snapper, Bristle Whisker Catfish",
+    1425: "Nightfin Snapper, Sunscale Salmon, Stonescale Eel, Spotted Yellowtail",
+    1426: "Brilliant Smallfish, Longjaw Mud Snapper",
+    1429: "Brilliant Smallfish, Longjaw Mud Snapper",
+    1430: "Nightfin Snapper, Sunscale Salmon, Spotted Yellowtail",
+    1431: "Bristle Whisker Catfish, Longjaw Mud Snapper",
+    1432: "Bristle Whisker Catfish, Loch Frenzy, Longjaw Mud Snapper",
+    1433: "Bristle Whisker Catfish, Longjaw Mud Snapper",
+    1434: "Oily Blackmouth, Firefin Snapper, Stonescale Eel, Mithril Head Trout",
+    1435: "Spotted Yellowtail, Greater Sagefish, Mithril Head Trout",
+    1436: "Oily Blackmouth, Longjaw Mud Snapper, Rainbow Fin Albacore",
+    1437: "Oily Blackmouth, Firefin Snapper, Sagefish, Bristle Whisker Catfish",
+    1438: "Brilliant Smallfish, Slitherskin Mackerel, Longjaw Mud Snapper",
+    1439: "Oily Blackmouth, Longjaw Mud Snapper, Rainbow Fin Albacore",
+    1440: "Oily Blackmouth, Sagefish, Bristle Whisker Catfish",
+    1441: "Bristle Whisker Catfish, Mithril Head Trout",
+    1442: "Bristle Whisker Catfish, Longjaw Mud Snapper",
+    1443: "Firefin Snapper, Oily Blackmouth, Mithril Head Trout",
+    1444: "Nightfin Snapper, Sunscale Salmon, Stonescale Eel, Greater Sagefish",
+    1445: "Firefin Snapper, Oily Blackmouth, Mithril Head Trout",
+    1446: "Stonescale Eel, Firefin Snapper, Glossy Mightfish, Winter Squid",
+    1447: "Stonescale Eel, Glossy Mightfish, Elemental Water, Winter Squid",
+    1448: "Nightfin Snapper, Sunscale Salmon, Whitescale Salmon",
+    1449: "Nightfin Snapper, Sunscale Salmon, Spotted Yellowtail",
+    1450: "Nightfin Snapper, Sunscale Salmon, Whitescale Salmon",
+    1452: "Nightfin Snapper, Sunscale Salmon, Whitescale Salmon",
+    1453: "Brilliant Smallfish, Longjaw Mud Snapper",
+    1454: "Brilliant Smallfish, Longjaw Mud Snapper",
+    1455: "Brilliant Smallfish, Longjaw Mud Snapper",
+    1456: "Brilliant Smallfish, Longjaw Mud Snapper",
+    1457: "Brilliant Smallfish, Longjaw Mud Snapper",
+    2482: "Nightfin Snapper, Sunscale Salmon, Whitescale Salmon",
+    2521: "Brilliant Smallfish, Slitherskin Mackerel, Longjaw Mud Snapper",
+    2548: "Mithril Head Trout, Spotted Yellowtail, Greater Sagefish",
+    2652: "Firefin Snapper, Stonescale Eel, Spotted Yellowtail",
+}
+
+
+def build_zone_gathering(objs, npcs, area_to_uimap, zone_levels) -> dict[int, dict[str, str]]:
+    """Build per-zone gathering materials [uiMapID] = {m=ore, h=herb, s=skin, f=fish}."""
+    zone_ores: dict[int, dict[str, int]] = {}
+    zone_herbs: dict[int, dict[str, int]] = {}
+    for _oid, row in objs.items():
+        nm = row.get(1)
+        sp = row.get(4)
+        if not isinstance(nm, str) or not isinstance(sp, dict):
+            continue
+        nl = nm.strip().lower()
+        ore = ORE_NODE_MAP.get(nl)
+        herb = HERB_NODE_MAP.get(nl)
+        if not ore and not herb:
+            continue
+        for aid, coords in sp.items():
+            if not isinstance(aid, int) or not isinstance(coords, dict):
+                continue
+            um = area_to_uimap.get(aid, 0)
+            if not um or um <= 0 or um in (947, 1414, 1415) or um in CITY_MAPS:
+                continue
+            cnt = len(coords)
+            if ore:
+                zone_ores.setdefault(um, {})[ore] = zone_ores.get(um, {}).get(ore, 0) + cnt
+            if herb:
+                zone_herbs.setdefault(um, {})[herb] = zone_herbs.get(um, {}).get(herb, 0) + cnt
+
+    hostile_lvls: dict[int, list[int]] = {}
+    for _nid, row in npcs.items():
+        if row.get(13) in ("A", "H", "AH"):
+            continue
+        lo = row.get(4)
+        if not isinstance(lo, int) or lo < 1 or lo > 63:
+            continue
+        sp = row.get(7)
+        if not isinstance(sp, dict):
+            continue
+        for aid, coords in sp.items():
+            if not isinstance(aid, int) or not isinstance(coords, dict):
+                continue
+            um = area_to_uimap.get(aid, 0)
+            if um and um > 0 and um not in (947, 1414, 1415) and um not in NO_SKIN_MAPS:
+                hostile_lvls.setdefault(um, []).append(lo)
+
+    def skin_for_zone(uimap: int) -> str | None:
+        if uimap in NO_SKIN_MAPS:
+            return None
+        lvls = sorted(hostile_lvls.get(uimap, ()))
+        if len(lvls) >= 6:
+            lo = lvls[max(0, int(len(lvls) * 0.15))]
+            hi = lvls[min(len(lvls) - 1, int(len(lvls) * 0.80))]
+        elif uimap == 1430:  # Deadwind Pass
+            lo, hi = 55, 60
+        elif uimap in zone_levels:
+            lo, hi = zone_levels[uimap]
+        else:
+            return None
+        tiers: list[str] = []
+        if lo <= 10:
+            tiers.append("Ruined")
+        if lo <= 20 and hi >= 6:
+            tiers.append("Light")
+        if lo <= 30 and hi >= 19:
+            tiers.append("Medium")
+        if lo <= 40 and hi >= 29:
+            tiers.append("Heavy")
+        if lo <= 50 and hi >= 39:
+            tiers.append("Thick")
+        if hi >= 49:
+            tiers.append("Rugged")
+        if not tiers:
+            tiers.append("Rugged" if lo >= 50 else "Light")
+        if len(tiers) > 3:
+            tiers = tiers[-3:]
+        text = ", ".join(tiers) + " Leather"
+        extras = SKIN_SPECIAL_BY_MAP.get(uimap)
+        if extras:
+            text += ", " + ", ".join(extras)
+        return text
+
+    all_maps = sorted(
+        set(zone_levels.keys()) | set(zone_ores.keys()) | set(zone_herbs.keys()) | set(ZONE_FISHING.keys()) | {1430}
+    )
+    out: dict[int, dict[str, str]] = {}
+    for um in all_maps:
+        if um in (947, 1414, 1415):
+            continue
+        rec: dict[str, str] = {}
+        om = zone_ores.get(um)
+        if om:
+            ores = [o for o in ORE_TIER_ORDER if om.get(o, 0) >= (1 if o in ORE_RARE_SINGLE else 2)]
+            if ores:
+                rec["m"] = ", ".join(ores)
+        hm = zone_herbs.get(um)
+        if hm:
+            herbs = [h for h in HERB_TIER_ORDER if hm.get(h, 0) >= (1 if h in HERB_RARE_SINGLE else 2)]
+            if herbs:
+                rec["h"] = ", ".join(herbs)
+        sk = skin_for_zone(um)
+        if sk:
+            rec["s"] = sk
+        fi = ZONE_FISHING.get(um)
+        if fi:
+            rec["f"] = fi
+        if rec:
+            out[um] = rec
+    return out
+
+
+def build_model(quests, npcs, objs, items, item_drops, quest_xp, area_to_uimap, dungeons):
     dungeon_entrance: dict[int, tuple[int, float, float, str]] = {}
     dungeon_rows: list[tuple[int, str, int, float, float, int, int, bool]] = []
     seen_dungeon_spots: set[tuple[str, int]] = set()
@@ -976,6 +1308,8 @@ def build_model(quests, npcs, objs, items, item_drops, area_to_uimap, dungeons):
             "obj": [],
             "rew": [],
             "drops": [],
+            "xp": None,
+            "xplvl": 0,
         })
         return len(pins)
 
@@ -1328,6 +1662,11 @@ def build_model(quests, npcs, objs, items, item_drops, area_to_uimap, dungeons):
         q_rew_ids = quest_rewards_by_qid.get(qid)
         if q_rew_ids:
             pins[pidx - 1]["rew"] = q_rew_ids
+        q_xp_ent = quest_xp.get(qid)
+        if q_xp_ent is not None:
+            pins[pidx - 1]["xp"] = q_xp_ent[1]
+            if q_xp_ent[0] > 0 and q_xp_ent[0] != q_lvl:
+                pins[pidx - 1]["xplvl"] = q_xp_ent[0]
         if matched_dung:
             matched_dung["quests"].append(pidx)
         quest_pin_by_qid[qid] = pidx
@@ -1548,9 +1887,14 @@ def build_model(quests, npcs, objs, items, item_drops, area_to_uimap, dungeons):
     for uimap, dlist in zone_dungeons.items():
         dlist.sort(key=lambda d: (1 if d["raid"] else 0, d["lo"], d["hi"], d["name"]))
 
+    # 9. Build per-zone gathering materials [uiMapID] = { m = ore, h = herb, s = skin, f = fish }
+    zone_gathering = build_zone_gathering(objs, npcs, area_to_uimap, zone_levels)
+
     stats = {
         "pins": len(pins),
         "quests": len(quest_pin_by_qid),
+        "xp_quests": sum(1 for p in pins if p["xp"] is not None),
+        "xplvl_overrides": sum(1 for p in pins if p["xplvl"] > 0),
         "endp": sum(1 for p in pins if p["endp"] != 0),
         "pre": pre_links,
         "obj": sum(len(p["obj"]) for p in pins),
@@ -1559,16 +1903,21 @@ def build_model(quests, npcs, objs, items, item_drops, area_to_uimap, dungeons):
         "rare_with_drops": sum(1 for p in pins if p["cat"] == CAT_SLOT["rare"] and "Drops:|r" in p["text"]),
         "dungeons": len(dung_by_name),
         "dungeon_quests": sum(len(d["quests"]) for d in dung_by_name.values()),
+        "gather_zones": len(zone_gathering),
     }
-    return pins, zone_levels, zone_dungeons, reward_item_names, stats
+    return pins, zone_levels, zone_gathering, zone_dungeons, reward_item_names, stats
 
 
 def render_data_lua(
     pins: list[dict],
     zone_levels: dict[int, tuple[int, int]],
+    zone_gathering: dict[int, dict[str, str]],
     zone_dungeons: dict[int, list[dict]],
     reward_item_names: dict[int, str],
     boss_drops: dict[int, dict[str, list[int]]],
+    boss_npcs: dict[int, dict[str, list[int]]],
+    boss_npc_names: dict[int, str],
+    world_drops: list[tuple[int, str, list[int], str, int]],
     stamp: str,
     ref: str,
     out_lua: str,
@@ -1644,6 +1993,18 @@ def render_data_lua(
             lines.append(f"  [{idx}] = {num_list(p['rew'])},")
     lines.append("},")
 
+    lines.append("xp = {")
+    for idx, p in enumerate(pins, start=1):
+        if p["xp"] is not None:
+            lines.append(f"  [{idx}] = {p['xp']},")
+    lines.append("},")
+
+    lines.append("xplvl = {")
+    for idx, p in enumerate(pins, start=1):
+        if p["xplvl"] > 0:
+            lines.append(f"  [{idx}] = {p['xplvl']},")
+    lines.append("},")
+
     lines.append("drops = {")
     for idx, p in enumerate(pins, start=1):
         if p["drops"]:
@@ -1661,6 +2022,7 @@ def render_data_lua(
             for k in range(0, len(flat), 2)
             if flat[k] in reward_item_names
         }
+        | {row[0] for row in world_drops if row[0] in reward_item_names}
     )
     for iid in used_iids:
         lines.append(f"  [{iid}] = {lua_str(reward_item_names[iid])},")
@@ -1669,6 +2031,17 @@ def render_data_lua(
     lines.append("zones = {")
     for uimap, (lo, hi) in sorted(zone_levels.items()):
         lines.append(f"  [{uimap}] = {{{lo},{hi}}},")
+    lines.append("},")
+
+    lines.append("gather = {")
+    for uimap, rec in sorted(zone_gathering.items()):
+        fields = [f"{k} = {lua_str(rec[k])}" for k in ("m", "h", "s", "f") if k in rec]
+        lines.append(f"  [{uimap}] = {{ " + ", ".join(fields) + " },")
+    lines.append("},")
+
+    lines.append("worldDrops = {")
+    for iid, cat, zlist, src, rate10 in world_drops:
+        lines.append(f"  {{ {iid}, {lua_str(cat)}, {num_list(zlist)}, {lua_str(src)}, {rate10} }},")
     lines.append("},")
 
     lines.append("dungeons = {")
@@ -1688,6 +2061,19 @@ def render_data_lua(
         for boss_name, flat in inst_tbl.items():
             lines.append(f"    [{lua_str(boss_name)}] = {num_list(flat)},")
         lines.append("  },")
+    lines.append("},")
+
+    lines.append("bossNpc = {")
+    for inst_id, inst_tbl in sorted(boss_npcs.items()):
+        lines.append(f"  [{inst_id}] = {{")
+        for boss_name, nids in inst_tbl.items():
+            lines.append(f"    [{lua_str(boss_name)}] = {num_list(nids)},")
+        lines.append("  },")
+    lines.append("},")
+
+    lines.append("bossNpcName = {")
+    for nid, nm in sorted(boss_npc_names.items()):
+        lines.append(f"  [{nid}] = {lua_str(nm)},")
     lines.append("},")
 
     lines.append("}")
@@ -1736,8 +2122,9 @@ def write_companion_meta(qdb_root: str, addon_dir: str, out_dir: str, ver_date: 
         "- [Questie/QuestieDB](https://github.com/Questie/QuestieDB) WoW: Forever dataset "
         "(including `data/Forever/`, `src/corrections/Forever/`, and `support/Forever/`) for quests, "
         "objectives, turn-ins, chains, townsfolk, rares, and WoW: Forever custom dungeon boss drops.\n"
-        "- [Hoizame/AtlasLootClassic](https://github.com/Hoizame/AtlasLootClassic) (`AtlasLootClassic_DungeonsAndRaids`, "
-        "GPLv2) for curated Classic Vanilla dungeon and raid boss loot tables and drop rates.\n\n"
+        "- [Hoizame/AtlasLootClassic](https://github.com/Hoizame/AtlasLootClassic) (`AtlasLootClassic_DungeonsAndRaids` & "
+        "`AtlasLootClassic_Collections`, GPLv2) for curated Classic Vanilla dungeon/raid boss loot, world bosses, "
+        "world epics, elemental invasions, Silithus Abyssal drops, and drop rates.\n\n"
         "`daves_map` is an independent addon and is not affiliated with or endorsed by the Questie or AtlasLootClassic teams.\n\n"
         "---\n\n"
         + lic_body
@@ -1803,30 +2190,43 @@ def main(argv: list[str]) -> None:
             fetch_questiedb(args["Ref"], temp_dir)
             qdb_root = temp_dir
 
-        quests, npcs, objs, items, item_drops, area_to_uimap, dungeons = load_questiedb(qdb_root)
+        quests, npcs, objs, items, item_drops, quest_xp, area_to_uimap, dungeons, drop_meta, xp_meta = load_questiedb(qdb_root)
         print(
             f"Merged QuestieDB Forever: {n0(len(quests))} quests, {n0(len(npcs))} NPCs, "
-            f"{n0(len(objs))} objects, {n0(len(items))} items",
+            f"{n0(len(objs))} objects, {n0(len(items))} items | "
+            f"Drops: {n0(drop_meta['wh'])} wh + {n0(drop_meta['cm'])} cmangos + "
+            f"{n0(drop_meta['corr_num'])} manual + {n0(drop_meta['corr_ref'])} ref corrections | "
+            f"QuestXP: {n0(xp_meta['trace'])} Forever traces + {n0(xp_meta['classic_ok'])} level-matched classic "
+            f"({n0(xp_meta['classic_skip_lvl'])} level-mismatched classic skipped, {n0(xp_meta['zero_trace'])} 0-XP traces)",
             flush=True,
         )
-        pins, zone_levels, zone_dungeons, reward_item_names, stats = build_model(
-            quests, npcs, objs, items, item_drops, area_to_uimap, dungeons
+        pins, zone_levels, zone_gathering, zone_dungeons, reward_item_names, stats = build_model(
+            quests, npcs, objs, items, item_drops, quest_xp, area_to_uimap, dungeons
         )
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         import boss_loot
 
-        boss_drops, boss_item_names, boss_stats = boss_loot.build_boss_drops(
+        boss_drops, boss_item_names, boss_npcs, boss_npc_names, boss_stats = boss_loot.build_boss_drops(
             qdb_root, wowaddons_dir, npcs, objs, items, item_drops, dict_to_list, BAD_NAME_RX
         )
         for iid, nm in boss_item_names.items():
+            reward_item_names.setdefault(iid, nm)
+
+        world_drops, wd_item_names, wd_stats = boss_loot.build_world_drops(
+            qdb_root, npcs, items, item_drops, area_to_uimap, zone_levels, dict_to_list, BAD_NAME_RX
+        )
+        for iid, nm in wd_item_names.items():
             reward_item_names.setdefault(iid, nm)
 
         now = datetime.now(timezone.utc)
         stamp = now.strftime("%Y-%m-%d %H:%M UTC")
         ver_date = now.strftime("%Y.%m.%d")
         os.makedirs(out_dir, exist_ok=True)
-        render_data_lua(pins, zone_levels, zone_dungeons, reward_item_names, boss_drops, stamp, args["Ref"], out_lua)
+        render_data_lua(
+            pins, zone_levels, zone_gathering, zone_dungeons, reward_item_names,
+            boss_drops, boss_npcs, boss_npc_names, world_drops, stamp, args["Ref"], out_lua,
+        )
         write_companion_meta(qdb_root, addon_dir, out_dir, ver_date)
 
         # Clean up any temporary bundled Data.lua / NOTICE-QuestieDB.md or loose zip
@@ -1841,12 +2241,18 @@ def main(argv: list[str]) -> None:
         print(
             f"Wrote {out_dir} ({n0(os.path.getsize(out_lua) / 1024)} KB): "
             f"{n0(stats['pins'])} total pins ({n0(stats['quests'])} quests, "
+            f"{n0(stats['xp_quests'])} quests with Forever XP [{n0(stats['xplvl_overrides'])} level overrides], "
             f"{n0(stats['rew_quests'])} quests with {n0(stats['rew_items'])} item rewards, "
             f"{n0(stats['endp'])} turn-ins, {n0(stats['pre'])} prereq links, "
             f"{n0(stats['obj'])} objective links, {n0(stats['rare_with_drops'])} rares with notable loot, "
             f"{n0(stats['dungeons'])} dungeons/raids with {n0(stats['dungeon_quests'])} dungeon quests, "
+            f"{n0(stats['gather_zones'])} zones with gathering tables, "
+            f"{n0(wd_stats['world_drops_total'])} known world drops "
+            f"(wb={wd_stats.get('wd_wb', 0)}, we={wd_stats.get('wd_we', 0)}, ev={wd_stats.get('wd_ev', 0)}, "
+            f"pet={wd_stats.get('wd_pet', 0)}, rec={wd_stats.get('wd_rec', 0)}, mat={wd_stats.get('wd_mat', 0)}), "
             f"{n0(boss_stats['boss_loot_bosses'])}/{n0(boss_stats['boss_loot_total'])} dungeon bosses across "
-            f"{n0(boss_stats['boss_loot_insts'])} instances with {n0(boss_stats['boss_loot_items'])} drops).",
+            f"{n0(boss_stats['boss_loot_insts'])} instances with {n0(boss_stats['boss_loot_items'])} drops, "
+            f"{n0(boss_stats['boss_npc_bosses'])}/{n0(boss_stats['boss_loot_total'])} bosses with 3D model creature IDs).",
             flush=True,
         )
         for idx, c in enumerate(CATEGORIES, start=1):

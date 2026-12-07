@@ -3,8 +3,9 @@
 Nothing is downloaded. Reads a local OpenMap WoW Forever release folder or .zip
 (defaulting to <repo>/OpenMap) and writes wowaddons/daves_map_textures:
   - daves_map_textures.toc, Init.lua, Export.lua, .luacheckrc
-  - Data/*.lua (OpenMap's declarative data tables)
-  - Media/Textures/* (excluding MapChart, MapGapFill, MapZones)
+  - Data/*.lua (OpenMap's declarative data tables, including GapFills & ZoneArt)
+  - Media/Textures/* (including MapGapFill & English MapZones; excluding MapChart
+    and non-English MapZones locale subdirs)
   - NOTICE-OpenMap.md & LICENSE-OpenMap.txt
 """
 
@@ -24,11 +25,97 @@ DATA = (
     "Gaps", "GapPlaces", "Grade",
     "Labels", "Minimap", "MinimapLOD", "Places", "Reveal", "Tones",
 )
-EXCLUDE = ("MapChart", "MapGapFill", "MapZones")
+OPTIONAL_DATA = ("Battlegrounds", "Fog", "GapFills", "Tiles", "ZoneArt")
+EXCLUDE = ("MapChart",)
 CODE_RX = re.compile(r"\bfunction\b|\bloadstring\b|\bsetfenv\b|_G\b", re.I)
 DANGEROUS_RX = re.compile(r"\bloadstring\b|\bsetfenv\b|_G\b", re.I)
 IFACE_RX = re.compile(r"(?m)^## Interface:\s*(.+?)\s*$")
 VERSION_RX = re.compile(r"(?m)^## Version:\s*(.+?)\s*$")
+
+
+def _parse_boss_table_blocks(text: str) -> dict[str, tuple[str, list[tuple[str, str]]]]:
+    """Parse ns.MapDungeonBosses = { [key] = { -- comment\n\t\t["Boss"] = { ... },\n\t}, ... }."""
+    blocks: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+    cur_key = None
+    cur_head = ""
+    cur_rows: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        hm = re.match(r'^\t(\[[^\]]+\])\s*=\s*\{(.*)$', line)
+        if hm:
+            cur_key = hm.group(1)
+            cur_head = hm.group(2)
+            cur_rows = []
+            continue
+        if cur_key is not None:
+            if re.match(r'^\t\},?\s*$', line):
+                blocks[cur_key] = (cur_head, cur_rows)
+                cur_key = None
+                continue
+            bm = re.match(r'^\t\t\["([^"]+)"\]\s*=\s*(.+)$', line)
+            if bm:
+                cur_rows.append((bm.group(1), bm.group(2)))
+    return blocks
+
+
+def _merge_dungeon_bosses(upstream_text: str, curated_path: str) -> str:
+    """Preserve daves_map's curated Classic/Forever/rare boss pins while taking any new upstream entries."""
+    if not os.path.isfile(curated_path):
+        return upstream_text
+    curated_text = _read(curated_path)
+    cur_blocks = _parse_boss_table_blocks(curated_text)
+    up_blocks = _parse_boss_table_blocks(upstream_text)
+    if not cur_blocks:
+        return upstream_text
+
+    # Merge any new upstream instances or bosses not yet in curated; keep curated entries (rare/spots/note).
+    merged_keys = list(cur_blocks.keys())
+    for k in up_blocks:
+        if k not in cur_blocks:
+            merged_keys.append(k)
+
+    out_lines = [
+        "-- Where each boss and rare spawn is on its dungeon's map: its floor (the index of the instance's",
+        "-- floors in Data/DungeonMaps.lua, else Data/DungeonDrawn.lua) and its place on that floor's picture,",
+        "-- 0..1 across and down (Stitch/Dungeons.lua's boss & rare pins).",
+        "--   [instance mapID] = { [name] = { floor, x, y [, rare = true] [, spots = { { floor, x, y }, ... }] [, note = \"...\"] }, ... }",
+        "--   [\"minimap:<mapID>\"] = the same, on its map built from the minimap pictures (Data/DungeonMinimap.lua)",
+        "-- Merged by tools/Update-MapTextures.py from upstream OpenMap DungeonBosses.lua + tools/DungeonBosses-curated.lua.",
+        "",
+        "local _, ns = ...",
+        "",
+        "ns.MapDungeonBosses = {",
+    ]
+    for k in merged_keys:
+        if k in cur_blocks:
+            head, rows = cur_blocks[k]
+            merged_rows = list(rows)
+            seen = {name for name, _ in rows}
+            if k in up_blocks:
+                for name, rhs in up_blocks[k][1]:
+                    if name not in seen:
+                        seen.add(name)
+                        merged_rows.append((name, rhs))
+        else:
+            head, merged_rows = up_blocks[k]
+        out_lines.append(f"\t{k} = {{{head}")
+        for name, rhs in merged_rows:
+            out_lines.append(f'\t\t["{name}"] = {rhs}')
+        out_lines.append("\t},")
+    out_lines.append("}")
+    return "\n".join(out_lines) + "\n"
+
+
+def _patch_places_lua(text: str) -> str:
+    """Fix OpenMap's Blackfathom Deeps [48] Gelihast typo/duplicate if present upstream."""
+    return text.replace(
+        '"Ghamoo-ra", "Lady Sarevess", "Geilhast", "Lorgus Jett", "Old Serra\'kis", "Twilight Lord Kelris", "Baron Aquanis", "Aku\'mai", "Gelihast"',
+        '"Ghamoo-ra", "Lady Sarevess", "Gelihast", "Lorgus Jett", "Old Serra\'kis", "Twilight Lord Kelris", "Baron Aquanis", "Aku\'mai"',
+    )
+
+
+def _patch_zone_art_lua(text: str) -> str:
+    """Drop non-English baked locale declarations when only English MapZones tiles are bundled."""
+    return re.sub(r"\n\tlocales\s*=\s*\{[^}]*\},?", "", text)
 
 
 def n0(value):
@@ -115,9 +202,10 @@ def build(source, addon_dir, repo, out_dir):
             tex_src = os.path.join(src, "Media", "Textures")
 
         data_names = list(DATA)
-        tiles_src = os.path.join(data_src, "Tiles.lua")
-        if os.path.isfile(tiles_src):
-            data_names.append("Tiles")
+        for opt_name in OPTIONAL_DATA:
+            opt_path = os.path.join(data_src, opt_name + ".lua")
+            if os.path.isfile(opt_path):
+                data_names.append(opt_name)
 
         for name in DATA:
             path = os.path.join(data_src, name + ".lua")
@@ -133,8 +221,13 @@ def build(source, addon_dir, repo, out_dir):
                     f"{rel_path} in OpenMap {om_version} holds code, not just tables: "
                     "check it before using it."
                 )
-        if os.path.isfile(tiles_src) and DANGEROUS_RX.search(_read(tiles_src)):
-            raise RuntimeError(f"Data\\Tiles.lua in OpenMap {om_version} holds unsafe globals.")
+        for opt_name in OPTIONAL_DATA:
+            opt_path = os.path.join(data_src, opt_name + ".lua")
+            if os.path.isfile(opt_path):
+                rx = DANGEROUS_RX if opt_name == "Tiles" else CODE_RX
+                if rx.search(_read(opt_path)):
+                    rel_path = os.path.relpath(opt_path, src)
+                    raise RuntimeError(f"{rel_path} in OpenMap {om_version} holds unsafe code/globals.")
 
         if os.path.isdir(out_dir):
             shutil.rmtree(out_dir)
@@ -143,11 +236,24 @@ def build(source, addon_dir, repo, out_dir):
         os.makedirs(data_out, exist_ok=True)
         os.makedirs(tex_out, exist_ok=True)
 
+        curated_bosses = os.path.join(addon_dir, "tools", "DungeonBosses-curated.txt")
         for name in data_names:
-            shutil.copy2(
-                os.path.join(data_src, name + ".lua"),
-                os.path.join(data_out, name + ".lua"),
-            )
+            src_lua = os.path.join(data_src, name + ".lua")
+            dst_lua = os.path.join(data_out, name + ".lua")
+            if name == "DungeonBosses" and os.path.isfile(curated_bosses):
+                merged = _merge_dungeon_bosses(_read(src_lua), curated_bosses)
+                with open(dst_lua, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(merged)
+            elif name == "Places":
+                patched = _patch_places_lua(_read(src_lua))
+                with open(dst_lua, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(patched)
+            elif name == "ZoneArt":
+                patched = _patch_zone_art_lua(_read(src_lua))
+                with open(dst_lua, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(patched)
+            else:
+                shutil.copy2(src_lua, dst_lua)
 
         excluded = {name.casefold() for name in EXCLUDE}
         for item in os.listdir(tex_src):
@@ -156,7 +262,15 @@ def build(source, addon_dir, repo, out_dir):
             src_item = os.path.join(tex_src, item)
             dest_item = os.path.join(tex_out, item)
             if os.path.isdir(src_item):
-                shutil.copytree(src_item, dest_item)
+                if _same_name(item, "MapZones"):
+                    # Keep English root MapZones tiles only (skips ~87 MB of deDE/ptBR/ruRU locale copies).
+                    os.makedirs(dest_item, exist_ok=True)
+                    for entry in os.listdir(src_item):
+                        src_entry = os.path.join(src_item, entry)
+                        if os.path.isfile(src_entry):
+                            shutil.copy2(src_entry, os.path.join(dest_item, entry))
+                else:
+                    shutil.copytree(src_item, dest_item)
             else:
                 shutil.copy2(src_item, dest_item)
 

@@ -3,7 +3,7 @@
 `daves_map_data/Data.lua` is compiled by `daves_map/tools/Update-MapData.py` from:
 
 - [Questie/QuestieDB](https://github.com/Questie/QuestieDB) WoW: Forever dataset (including `data/Forever/`, `src/corrections/Forever/`, and `support/Forever/`) for quests, objectives, turn-ins, chains, townsfolk, rares, and WoW: Forever custom dungeon boss drops.
-- [Hoizame/AtlasLootClassic](https://github.com/Hoizame/AtlasLootClassic) (`AtlasLootClassic_DungeonsAndRaids`, GPLv2) for curated Classic Vanilla dungeon and raid boss loot tables and drop rates.
+- [Hoizame/AtlasLootClassic](https://github.com/Hoizame/AtlasLootClassic) (`AtlasLootClassic_DungeonsAndRaids` & `AtlasLootClassic_Collections`, GPLv2) for curated Classic Vanilla dungeon/raid boss loot, world bosses, world epics, elemental invasions, Silithus Abyssal drops, and drop rates.
 
 `daves_map` is an independent addon and is not affiliated with or endorsed by the Questie or AtlasLootClassic teams.
 

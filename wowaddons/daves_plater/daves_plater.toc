@@ -1,0 +1,20 @@
+## Interface: 16001
+## Title: Dave Plater
+## Notes: Optimized WoW: Forever nameplates with full Plater-style customization in Dave's HUD look and feel.
+## Author: davidwhit5
+## Version: 0.2.5
+## IconTexture: Interface\Icons\INV_Shield_06
+## SavedVariables: daves_platerDB
+## SavedVariablesPerCharacter: daves_platerCharDB
+## AddonCompartmentFunc: daves_plater_OnCompartmentClick
+
+Core.lua
+Media.lua
+CVars.lua
+Threat.lua
+Auras.lua
+CastBar.lua
+Plates.lua
+OptionsCore.lua
+OptionsTabsA.lua
+OptionsTabsB.lua

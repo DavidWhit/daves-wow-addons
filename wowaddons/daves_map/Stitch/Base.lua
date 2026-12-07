@@ -46,9 +46,28 @@ end
 
 -- a position's x, y: Blizzard's vectors have GetXY, some APIs hand back a plain { x, y }
 function Safe.XY(vec)
-	if type(vec) ~= "table" then return end
-	if vec.GetXY then return vec:GetXY() end
-	return vec.x, vec.y
+	if Safe.IsSecret(vec) or type(vec) ~= "table" then return end
+	if vec.GetXY then
+		local ok, x, y = pcall(vec.GetXY, vec)
+		if not ok then return end
+		return Safe.Value(x), Safe.Value(y)
+	end
+	return Safe.Value(vec.x), Safe.Value(vec.y)
+end
+
+-- secret-safe player mapID and coordinates (optionally for a given mapID)
+function Safe.PlayerPos(mapID)
+	local id
+	if mapID ~= nil then
+		id = Safe.Value(mapID)
+	else
+		id = Safe.Call(C_Map.GetBestMapForUnit, "player")
+	end
+	if not id then return nil end
+	local pos = Safe.Call(C_Map.GetPlayerMapPosition, id, "player")
+	local x, y = Safe.XY(pos)
+	if x and y then return id, x, y, pos end
+	return id
 end
 
 -- a plain number that's neither NaN nor infinite (a view worked out while the map is 0 px across
@@ -98,6 +117,30 @@ function ns.UnregisterEvent(owner, event)
 		handlers[event] = nil
 		eventFrame:UnregisterEvent(event)
 	end
+end
+
+-- OpenMap v0.8.15: keep addon frames off Blizzard's UISpecialFrames (avoiding map/BG taint) while still closing on Escape.
+ns.EscapeFrames = {}
+local escapeHooked = false
+function ns.CloseOnEscape(name)
+	for _, n in ipairs(ns.EscapeFrames) do if n == name then return end end
+	ns.EscapeFrames[#ns.EscapeFrames + 1] = name
+	if escapeHooked or type(CloseSpecialWindows) ~= "function" then return end
+	escapeHooked = true
+	hooksecurefunc("CloseSpecialWindows", function()
+		for _, n in ipairs(ns.EscapeFrames) do
+			local f = _G[n]
+			if type(f) == "table" and f.IsShown and f:IsShown() and f.Hide then f:Hide() end
+		end
+	end)
+end
+
+function ns.EscapeFrameShown(except)
+	for _, n in ipairs(ns.EscapeFrames) do
+		local f = _G[n]
+		if f and f ~= except and type(f) == "table" and f.IsShown and f:IsShown() then return true end
+	end
+	return false
 end
 
 ---------------------------------------------------------------------------

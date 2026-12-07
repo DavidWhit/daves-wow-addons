@@ -42,6 +42,12 @@ local function SafeNum(v)
 	return (type(v) == "number" and not issecretvalue(v)) and v or nil
 end
 
+local function GetUIParentSize()
+	local w = SafeNum(UIParent and UIParent:GetWidth())
+	local h = SafeNum(UIParent and UIParent:GetHeight())
+	return (w and w > 0) and w or 1365, (h and h > 0) and h or 768
+end
+
 local state = {
 	initialized = false,
 	questMapSuppressed = false,
@@ -61,10 +67,15 @@ local state = {
 	pendingKeybindSync = false,
 	pendingProviderRefresh = false,
 	pendingLayout = false,
+	pendingChromeCleanup = false,
 	pendingCanvasResize = false,
 	pendingReset = false,
 	pendingScale = nil,
 	pendingPosRestore = false,
+	posCheckQueued = false,
+	applyingPos = false,
+	applyingScale = false,
+	posLog = {},
 	hideScheduled = false,
 	drag = {
 		active = false,
@@ -188,24 +199,32 @@ local function KeepHidden(frame)
 		state.hiddenFrames[frame] = true
 		if frame.HookScript and frame.HasScript and frame:HasScript("OnShow") then
 			frame:HookScript("OnShow", function(self)
-				if not (self:IsProtected() and InCombatLockdown()) then
-					self:Hide()
+				if InCombatLockdown() then
+					state.pendingChromeCleanup = true
+					return
 				end
+				self:Hide()
 			end)
 		end
+	end
+	if InCombatLockdown() then
+		state.pendingChromeCleanup = true
+		return
 	end
 	if frame.SetAlpha and not frame.HookScript then
 		frame:SetAlpha(0)
 	end
-	if not (frame:IsProtected() and InCombatLockdown()) then
-		frame:Hide()
-	end
+	frame:Hide()
 end
 
 local function DisableRegionMouse(frame)
 	if not frame then return end
-	if frame.EnableMouse and not (frame:IsProtected() and InCombatLockdown()) then
-		frame:EnableMouse(false)
+	if frame.EnableMouse then
+		if InCombatLockdown() then
+			state.pendingChromeCleanup = true
+		else
+			frame:EnableMouse(false)
+		end
 	end
 end
 
@@ -215,11 +234,13 @@ end
 
 local function SilenceQuestMapFrame()
 	if not QuestMapFrame then return end
-	QuestMapFrame:SetAlpha(0)
-	if not (QuestMapFrame:IsProtected() and InCombatLockdown()) then
-		QuestMapFrame:SetScale(0.001)
-		QuestMapFrame:EnableMouse(false)
+	if InCombatLockdown() then
+		state.pendingChromeCleanup = true
+		return
 	end
+	QuestMapFrame:SetAlpha(0)
+	QuestMapFrame:SetScale(0.001)
+	QuestMapFrame:EnableMouse(false)
 	DisableRegionMouse(QuestMapFrame.QuestsTab)
 	DisableRegionMouse(QuestMapFrame.EventsTab)
 	DisableRegionMouse(QuestMapFrame.MapLegendTab)
@@ -235,7 +256,12 @@ local function SilenceQuestMapFrame()
 		state.hideScheduled = true
 		C_Timer.After(0, function()
 			state.hideScheduled = false
-			if QuestMapFrame and QuestMapFrame:IsShown() and not (QuestMapFrame:IsProtected() and InCombatLockdown()) then
+			if not QuestMapFrame then return end
+			if InCombatLockdown() then
+				state.pendingChromeCleanup = true
+				return
+			end
+			if QuestMapFrame:IsShown() then
 				QuestMapFrame:Hide()
 			end
 		end)
@@ -319,22 +345,39 @@ function ns.WasQuestLogKeyPressed()
 	return false
 end
 
-local LayoutUnifiedMapRegion, SyncMapChromeStrata, RestoreWindowPosition, StopWindowDrag
+local LayoutUnifiedMapRegion, SyncMapChromeStrata, ApplyWindowPosition, RestoreWindowPosition, StopWindowDrag, HideDefaultWorldMapChrome, LayoutCloseButton
 
 local bindEvents = CreateFrame("Frame")
 bindEvents:RegisterEvent("PLAYER_LOGIN")
+bindEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
 bindEvents:RegisterEvent("UPDATE_BINDINGS")
+bindEvents:RegisterEvent("PLAYER_REGEN_DISABLED")
 bindEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
 bindEvents:RegisterEvent("DISPLAY_SIZE_CHANGED")
 bindEvents:RegisterEvent("UI_SCALE_CHANGED")
 bindEvents:SetScript("OnEvent", function(_, event)
+	if event == "PLAYER_REGEN_DISABLED" then
+		if StopWindowDrag then StopWindowDrag(true) end
+		return
+	end
+	if event == "PLAYER_ENTERING_WORLD" then
+		if RestoreWindowPosition then RestoreWindowPosition(true) end
+		return
+	end
 	if event == "DISPLAY_SIZE_CHANGED" or event == "UI_SCALE_CHANGED" then
 		if StopWindowDrag then StopWindowDrag(true) end
-		if RestoreWindowPosition then RestoreWindowPosition() end
+		if RestoreWindowPosition then RestoreWindowPosition(true) end
 		return
 	end
 	if event == "PLAYER_REGEN_ENABLED" then
 		if state.pendingKeybindSync then SyncQuestLogKeybind() end
+		if state.pendingChromeCleanup then
+			state.pendingChromeCleanup = false
+			SuppressQuestMapFrame()
+			if HideDefaultWorldMapChrome then HideDefaultWorldMapChrome() end
+			if LayoutCloseButton then LayoutCloseButton() end
+			if SyncMapChromeStrata then SyncMapChromeStrata() end
+		end
 		if state.pendingScale then ns.ApplyUnifiedScale(state.pendingScale) end
 		if state.pendingReset then
 			local keepPos = (state.pendingReset == "size")
@@ -351,7 +394,7 @@ bindEvents:SetScript("OnEvent", function(_, event)
 		end
 		if state.pendingPosRestore and RestoreWindowPosition then
 			state.pendingPosRestore = false
-			RestoreWindowPosition()
+			RestoreWindowPosition(true)
 		end
 		if state.pendingCanvasResize and WorldMapFrame and WorldMapFrame:IsShown() then
 			local sc = WorldMapFrame.ScrollContainer
@@ -370,6 +413,9 @@ bindEvents:SetScript("OnEvent", function(_, event)
 			end
 		end
 		return
+	end
+	if event == "PLAYER_LOGIN" and RestoreWindowPosition then
+		RestoreWindowPosition(true)
 	end
 	SyncQuestLogKeybind()
 end)
@@ -470,6 +516,29 @@ function ns.SetUnifiedWindowSize(mapW, contentW, bodyH, save)
 		ApplySpacerAndScrollBounds(mw, mh, bh)
 	end
 	UpdateChromeBounds()
+	if save and not InCombatLockdown() and WorldMapFrame and WorldMapFrame:IsShown() and not (WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized()) then
+		local pos = ns.db and ns.db.windowPos
+		if type(pos) == "table" and type(pos.x) == "number" and type(pos.y) == "number" then
+			ApplyWindowPosition(pos.x, pos.y)
+		elseif ns.db then
+			local left = SafeNum(WorldMapFrame:GetLeft())
+			local top = SafeNum(WorldMapFrame:GetTop())
+			local s = SafeNum(WorldMapFrame:GetScale()) or 1
+			if s <= 0 then s = 1 end
+			local _, uiH = GetUIParentSize()
+			if left and top then
+				local cx, cy = ApplyWindowPosition(left * s, top * s - uiH)
+				if cx and cy then
+					ns.db.windowPos = {
+						x = math.floor(cx + 0.5),
+						y = math.floor(cy + 0.5),
+					}
+				end
+			end
+		end
+	elseif save and InCombatLockdown() and WorldMapFrame and WorldMapFrame:IsShown() and not (WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized()) then
+		state.pendingPosRestore = true
+	end
 	return mw, mh, cw, bh, mapChanged
 end
 
@@ -496,7 +565,9 @@ function ns.CommitUnifiedMapResize(mapChanged)
 end
 
 local function DefaultWindowPosition(s)
-	local uiTop = SafeNum(UIParent and UIParent:GetTop()) or 768
+	local _, uiH = GetUIParentSize()
+	local uiTop = SafeNum(UIParent and UIParent:GetTop())
+	if not (uiTop and uiTop > 0) then uiTop = uiH end
 	local _, _, _, bh = ns.GetUnifiedWindowSize()
 	local frameH = (-L.STAGE_TOP_Y + bh + L.OUTER_PAD) * s
 	local yOffset = -116
@@ -514,8 +585,7 @@ end
 
 local function ClampWindowPosition(x, y, s)
 	local mw, _, cw, bh = ns.GetUnifiedWindowSize()
-	local uiW = SafeNum(UIParent and UIParent:GetWidth()) or 1365
-	local uiH = SafeNum(UIParent and UIParent:GetHeight()) or 768
+	local uiW, uiH = GetUIParentSize()
 	local chromeRight = L.MAP_LEFT_X + mw + L.SPLITTER_W + L.RAIL_W + L.RAIL_CONTENT_GAP + cw + L.OUTER_PAD
 	local chromeBottom = L.STAGE_TOP_Y - bh - L.OUTER_PAD
 	local chromeW = (chromeRight - L.CHROME_LEFT) * s
@@ -545,10 +615,137 @@ local function ClampWindowPosition(x, y, s)
 	return math.max(minX, math.min(maxX, x)), math.max(minY, math.min(maxY, y))
 end
 
-local function ApplyWindowPosition(x, y)
+local function TargetWindowScale()
+	return math.max(0.5, math.min(1.5, (ns.db and SafeNum(ns.db.panelScale)) or 1.0))
+end
+
+local function TargetWindowCoords(s)
+	local pos = ns.db and ns.db.windowPos
+	if type(pos) == "table" and type(pos.x) == "number" and type(pos.y) == "number" then
+		return ClampWindowPosition(pos.x, pos.y, s)
+	end
+	local dx, dy = DefaultWindowPosition(s)
+	return ClampWindowPosition(dx, dy, s)
+end
+
+local function IsWorldMapLeftPanel()
+	return WorldMapFrame ~= nil and type(GetUIPanel) == "function" and GetUIPanel("left") == WorldMapFrame
+end
+
+local function ReadLivePoint()
+	if not WorldMapFrame then return nil end
+	local n = WorldMapFrame:GetNumPoints()
+	if issecretvalue(n) then n = -1 end
+	local s = SafeNum(WorldMapFrame:GetScale()) or 1
+	local info = { n = n, scale = s }
+	if type(n) == "number" and n >= 1 then
+		local pt, relTo, relPt, ox, oy = WorldMapFrame:GetPoint(1)
+		info.pt = (type(pt) == "string" and not issecretvalue(pt)) and pt or "?"
+		info.relPt = (type(relPt) == "string" and not issecretvalue(relPt)) and relPt or "?"
+		if issecretvalue(relTo) then
+			info.rel = "secret"
+		elseif relTo == nil then
+			info.rel = "nil"
+		elseif relTo == UIParent then
+			info.rel = "UIParent"
+		elseif type(relTo) == "table" and not (relTo.IsForbidden and relTo:IsForbidden()) and relTo.GetName then
+			local rn = relTo:GetName()
+			info.rel = (type(rn) == "string" and not issecretvalue(rn) and rn ~= "") and rn or "frame"
+		else
+			info.rel = "frame"
+		end
+		info.ox = SafeNum(ox)
+		info.oy = SafeNum(oy)
+	end
+	return info
+end
+
+local function PosCallerSummary()
+	if type(debugstack) ~= "function" then return "" end
+	local raw = debugstack(3, 8, 0)
+	if type(raw) ~= "string" then return "" end
+	local out = {}
+	for line in raw:gmatch("[^\r\n]+") do
+		local cleaned = line:gsub("^%s+", ""):gsub("%s+$", "")
+		if cleaned ~= "" and not cleaned:find("MapChrome%.lua", 1) and not cleaned:find("^%[C%]:") then
+			cleaned = cleaned:gsub("Interface[\\/]AddOns[\\/]", "")
+			cleaned = cleaned:gsub(" in function ", " ")
+			out[#out + 1] = cleaned
+			if #out >= 3 then break end
+		end
+	end
+	return table.concat(out, " <- ")
+end
+
+local function FmtPoint(info)
+	if not info then return "none" end
+	if not info.pt then return ("n=%s s=%.2f"):format(tostring(info.n), info.scale or 0) end
+	local sx = info.ox and ("%.1f"):format(info.ox * (info.scale or 1)) or "?"
+	local sy = info.oy and ("%.1f"):format(info.oy * (info.scale or 1)) or "?"
+	return ("%s->%s:%s vis=(%s,%s) s=%.2f n=%s"):format(
+		info.pt, info.rel or "?", info.relPt or "?", sx, sy, info.scale or 0, tostring(info.n))
+end
+
+local function RecordPosEvent(tag, obs, tx, ty, ts, action)
+	local now = (type(GetTime) == "function" and GetTime()) or 0
+	local shown = (WorldMapFrame and WorldMapFrame:IsShown()) and "shown" or "hidden"
+	local combat = InCombatLockdown() and "combat" or "ooc"
+	local caller = PosCallerSummary()
+	local entry = ("[%.1fs %s %s %s] %s => target=(%.1f,%.1f) s=%.2f [%s]%s"):format(
+		now, tag, combat, shown, FmtPoint(obs), tx, ty, ts, action,
+		caller ~= "" and (" | " .. caller) or "")
+	local log = state.posLog
+	log[#log + 1] = entry
+	while #log > 12 do
+		table.remove(log, 1)
+	end
+end
+
+-- Never ClearAllPoints/SetPoint/SetScale on WorldMapFrame in combat: even though WorldMapFrame
+-- itself may report CanChangeProtectedState() == true, its ScrollContainer holds protected pins
+-- (GroupMembersPinTemplate) and UIPanel anchors, so mutating WorldMapFrame in combat fails with
+-- "Interface action failed because of an AddOn".
+local function CanMoveWorldMap()
+	return WorldMapFrame ~= nil and not InCombatLockdown()
+end
+
+local function IsAtWindowPosition(cx, cy, s)
+	if not WorldMapFrame then return false end
+	local n = WorldMapFrame:GetNumPoints()
+	if issecretvalue(n) or n ~= 1 then return false end
+	local pt, relTo, relPt, ox, oy = WorldMapFrame:GetPoint(1)
+	if issecretvalue(pt) or issecretvalue(relTo) or issecretvalue(relPt) then return false end
+	if pt ~= "TOPLEFT" or relTo ~= UIParent or relPt ~= "TOPLEFT" then return false end
+	ox, oy = SafeNum(ox), SafeNum(oy)
+	if not (ox and oy) then return false end
+	return math.abs(ox - (cx / s)) <= 0.5 and math.abs(oy - (cy / s)) <= 0.5
+end
+
+local function ApplyWorldMapPointRaw(x, y)
+	WorldMapFrame:ClearAllPoints()
+	WorldMapFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x, y)
+end
+
+local function SetWorldMapPointSafe(x, y)
+	state.applyingPos = true
+	local ok, err = pcall(ApplyWorldMapPointRaw, x, y)
+	state.applyingPos = false
+	if not ok and CallErrorHandler then CallErrorHandler(err) end
+	return ok
+end
+
+local function SetWorldMapScaleSafe(s)
+	state.applyingScale = true
+	local ok, err = pcall(WorldMapFrame.SetScale, WorldMapFrame, s)
+	state.applyingScale = false
+	if not ok and CallErrorHandler then CallErrorHandler(err) end
+	return ok
+end
+
+ApplyWindowPosition = function(x, y)
 	if not WorldMapFrame then return nil, nil end
 	if WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized() then return nil, nil end
-	if InCombatLockdown() then
+	if not CanMoveWorldMap() then
 		state.pendingPosRestore = true
 		return nil, nil
 	end
@@ -556,20 +753,132 @@ local function ApplyWindowPosition(x, y)
 	local s = SafeNum(WorldMapFrame:GetScale()) or 1
 	if s <= 0 then s = 1 end
 	local cx, cy = ClampWindowPosition(x, y, s)
-	WorldMapFrame:ClearAllPoints()
-	WorldMapFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", cx / s, cy / s)
+	if not IsAtWindowPosition(cx, cy, s) then
+		SetWorldMapPointSafe(cx / s, cy / s)
+		if WorldMapFrame:IsShown() and ns.SyncBossModelViewport then
+			ns.SyncBossModelViewport()
+		end
+	end
 	return cx, cy
 end
 
-RestoreWindowPosition = function()
-	if not (WorldMapFrame and WorldMapFrame:IsShown()) then return end
+RestoreWindowPosition = function(allowHidden)
+	if not WorldMapFrame then return end
+	if allowHidden ~= true and not WorldMapFrame:IsShown() then return end
 	if state.drag.active then return end
 	if WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized() then return end
-	local pos = ns.db and ns.db.windowPos
-	if type(pos) ~= "table" or type(pos.x) ~= "number" or type(pos.y) ~= "number" then return end
-	ApplyWindowPosition(pos.x, pos.y)
+	local targetScale = TargetWindowScale()
+	local curScale = SafeNum(WorldMapFrame:GetScale()) or 1
+	local scaleChanged = false
+	if math.abs(curScale - targetScale) > 0.001 then
+		if CanMoveWorldMap() then
+			state.pendingScale = nil
+			if SetWorldMapScaleSafe(targetScale) then
+				curScale = targetScale
+				scaleChanged = true
+			end
+		else
+			state.pendingScale = targetScale
+		end
+	end
+	if curScale <= 0 then curScale = 1 end
+	local tx, ty = TargetWindowCoords(curScale)
+	ApplyWindowPosition(tx, ty)
+	if scaleChanged and WorldMapFrame:IsShown() and ns.SyncBossModelViewport then
+		ns.SyncBossModelViewport()
+	end
+	if WorldMapFrame:IsShown() then
+		SyncMapChromeStrata()
+	end
 end
 ns.RestoreWindowPosition = RestoreWindowPosition
+
+local function OnWorldMapSetPoint()
+	if state.applyingPos or state.drag.active or not WorldMapFrame then return end
+	if WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized() then return end
+	local ts = TargetWindowScale()
+	local curScale = SafeNum(WorldMapFrame:GetScale()) or 1
+	if curScale <= 0 then curScale = 1 end
+	local scaleDrift = math.abs(curScale - ts) > 0.001
+	local tx, ty = TargetWindowCoords(ts)
+	if not scaleDrift and IsAtWindowPosition(tx, ty, ts) then return end
+	local obs = ReadLivePoint()
+	if not CanMoveWorldMap() then
+		state.pendingPosRestore = true
+		if scaleDrift then state.pendingScale = ts end
+		RecordPosEvent("SetPoint", obs, tx, ty, ts, "deferred-combat")
+		return
+	end
+	RecordPosEvent("SetPoint", obs, tx, ty, ts, "restored")
+	RestoreWindowPosition(true)
+end
+
+local function OnWorldMapSetScale()
+	if state.applyingScale or state.drag.active or not WorldMapFrame then return end
+	if WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized() then return end
+	local ts = TargetWindowScale()
+	local curScale = SafeNum(WorldMapFrame:GetScale()) or 1
+	if math.abs(curScale - ts) <= 0.001 then return end
+	local obs = ReadLivePoint()
+	local tx, ty = TargetWindowCoords(ts)
+	if not CanMoveWorldMap() then
+		state.pendingScale = ts
+		state.pendingPosRestore = true
+		RecordPosEvent("SetScale", obs, tx, ty, ts, "deferred-combat")
+		return
+	end
+	RecordPosEvent("SetScale", obs, tx, ty, ts, "restored")
+	RestoreWindowPosition(true)
+end
+
+local function ScheduleWindowPositionSync()
+	if state.posCheckQueued then return end
+	state.posCheckQueued = true
+	C_Timer.After(0, function()
+		state.posCheckQueued = false
+		if not (WorldMapFrame and WorldMapFrame:IsShown()) then return end
+		if state.drag.active or (WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized()) then return end
+		local ts = TargetWindowScale()
+		local curScale = SafeNum(WorldMapFrame:GetScale()) or 1
+		local tx, ty = TargetWindowCoords(ts)
+		if math.abs(curScale - ts) > 0.001 or not IsAtWindowPosition(tx, ty, ts) then
+			RecordPosEvent("sync-drift", ReadLivePoint(), tx, ty, ts, CanMoveWorldMap() and "restored" or "deferred-combat")
+		end
+		RestoreWindowPosition(false)
+	end)
+end
+
+function ns.ReportWindowPosition()
+	if not WorldMapFrame then
+		ns.Print("WorldMapFrame is not loaded.")
+		return
+	end
+	local uiW, uiH = GetUIParentSize()
+	local ts = TargetWindowScale()
+	local tx, ty = TargetWindowCoords(ts)
+	local obs = ReadLivePoint()
+	local pos = ns.db and ns.db.windowPos
+	local savedStr = (type(pos) == "table" and type(pos.x) == "number" and type(pos.y) == "number")
+		and ("(%d,%d)"):format(pos.x, pos.y) or "default"
+	ns.Print(("pos: shown=%s max=%s combat=%s leftPanel=%s ui=%.0fx%.0f"):format(
+		WorldMapFrame:IsShown() and "y" or "n",
+		(WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized()) and "y" or "n",
+		InCombatLockdown() and "y" or "n",
+		IsWorldMapLeftPanel() and "y" or "n",
+		uiW, uiH))
+	ns.Print(("pos: live=[%s] | saved=%s target=(%.1f,%.1f) s=%.2f pendingPos=%s pendingScale=%s"):format(
+		FmtPoint(obs), savedStr, tx, ty, ts,
+		state.pendingPosRestore and "y" or "n",
+		state.pendingScale and ("%.2f"):format(state.pendingScale) or "nil"))
+	if #state.posLog == 0 then
+		ns.Print("pos log: no external moves recorded this session.")
+		return
+	end
+	ns.Print(("pos log (last %d):"):format(#state.posLog))
+	for _, entry in ipairs(state.posLog) do
+		ns.Print("  " .. entry)
+	end
+end
 
 StopWindowDrag = function(save)
 	if not state.drag.active then return end
@@ -598,7 +907,7 @@ local function OnDragUpdate()
 	if uiScale <= 0 then uiScale = 1 end
 	local dx = (cx - state.drag.startCX) / uiScale
 	local dy = (cy - state.drag.startCY) / uiScale
-	if not state.drag.moved and (dx * dx + dy * dy) < 9 then return end
+	if not state.drag.moved and (dx * dx + dy * dy) < 36 then return end
 	state.drag.moved = true
 	local nx, ny = ApplyWindowPosition(state.drag.startX + dx, state.drag.startY + dy)
 	if nx and ny then
@@ -616,7 +925,7 @@ function ns.StartWindowDrag()
 	local top = SafeNum(WorldMapFrame:GetTop())
 	local s = SafeNum(WorldMapFrame:GetScale()) or 1
 	if s <= 0 then s = 1 end
-	local uiH = SafeNum(UIParent and UIParent:GetHeight()) or 768
+	local _, uiH = GetUIParentSize()
 	if not (left and top) then return end
 	local cx, cy = GetCursorPosition()
 	state.drag.active = true
@@ -666,46 +975,39 @@ function ns.ResetUnifiedLayout(keepPos)
 	if mapChanged then
 		ns.CommitUnifiedMapResize(true)
 	end
-	if WorldMapFrame and WorldMapFrame:IsShown() and not (WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized()) then
-		if keepPos then
-			RestoreWindowPosition()
-		else
-			local s = SafeNum(WorldMapFrame:GetScale()) or 1
-			if s <= 0 then s = 1 end
-			ApplyWindowPosition(DefaultWindowPosition(s))
-		end
-	end
+	RestoreWindowPosition(true)
 end
 
 function ns.ApplyUnifiedScale(scale)
 	if not WorldMapFrame then return end
 	local s = math.max(0.5, math.min(1.5, scale or 1.0))
-	if InCombatLockdown() then
+	if WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized() then return end
+	if not CanMoveWorldMap() then
 		state.pendingScale = s
 		return
 	end
 	state.pendingScale = nil
 	local cur = SafeNum(WorldMapFrame:GetScale()) or 1
 	if math.abs(cur - s) > 0.001 then
-		WorldMapFrame:SetScale(s)
-		if WorldMapFrame:IsShown() and not (WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized()) then
-			local pos = ns.db and ns.db.windowPos
-			if type(pos) == "table" and type(pos.x) == "number" and type(pos.y) == "number" then
-				ApplyWindowPosition(pos.x, pos.y)
-			else
-				ApplyWindowPosition(DefaultWindowPosition(s))
-			end
+		if SetWorldMapScaleSafe(s) and not state.drag.active then
+			local tx, ty = TargetWindowCoords(s)
+			ApplyWindowPosition(tx, ty)
 		end
 	end
+	if WorldMapFrame:IsShown() and ns.SyncBossModelViewport then ns.SyncBossModelViewport() end
 end
 
-local function LayoutCloseButton()
+LayoutCloseButton = function()
 	if not WorldMapFrame then return end
+	if InCombatLockdown() then
+		state.pendingChromeCleanup = true
+		return
+	end
 	local close = WorldMapFrame.BorderFrame and WorldMapFrame.BorderFrame.CloseButton
 	if close and state.mapChrome then
 		close:ClearAllPoints()
 		close:SetPoint("TOPRIGHT", state.mapChrome, "TOPRIGHT", -2, -2)
-		if close.SetFrameLevel and not (close:IsProtected() and InCombatLockdown()) then
+		if close.SetFrameLevel then
 			local base = (state.mapOverlay and SafeNum(state.mapOverlay:GetFrameLevel())) or 11
 			close:SetFrameLevel(math.max(SafeNum(close:GetFrameLevel()) or 1, base + 35, 45))
 		end
@@ -758,9 +1060,13 @@ SyncMapChromeStrata = function()
 		state.mapOverlay:SetFrameLevel((WorldMapFrame.BorderFrame:GetFrameLevel() or 10) + 1)
 	end
 	local close = WorldMapFrame.BorderFrame and WorldMapFrame.BorderFrame.CloseButton
-	if close and close.SetFrameLevel and not (close:IsProtected() and InCombatLockdown()) then
-		local base = (state.mapOverlay and SafeNum(state.mapOverlay:GetFrameLevel())) or 11
-		close:SetFrameLevel(math.max(SafeNum(close:GetFrameLevel()) or 1, base + 35, 45))
+	if close and close.SetFrameLevel then
+		if InCombatLockdown() then
+			state.pendingChromeCleanup = true
+		else
+			local base = (state.mapOverlay and SafeNum(state.mapOverlay:GetFrameLevel())) or 11
+			close:SetFrameLevel(math.max(SafeNum(close:GetFrameLevel()) or 1, base + 35, 45))
+		end
 	end
 	if ns.SyncMapStageStrata then
 		ns.SyncMapStageStrata()
@@ -790,12 +1096,16 @@ function ns.ApplyMapChromeStyle(alpha, style)
 	end
 end
 
-local function HideDefaultWorldMapChrome()
+HideDefaultWorldMapChrome = function()
 	if not WorldMapFrame then return end
 	local bf = WorldMapFrame.BorderFrame
 	if bf then
-		if bf.EnableMouseWheel and not (bf:IsProtected() and InCombatLockdown()) then
-			bf:EnableMouseWheel(false)
+		if bf.EnableMouseWheel then
+			if InCombatLockdown() then
+				state.pendingChromeCleanup = true
+			else
+				bf:EnableMouseWheel(false)
+			end
 		end
 		KeepHidden(bf.NineSlice)
 		KeepHidden(bf.PortraitContainer)
@@ -827,7 +1137,7 @@ function ns.InitMapChrome()
 
 	if state.initialized then
 		LayoutUnifiedMapRegion(false)
-		RestoreWindowPosition()
+		RestoreWindowPosition(true)
 		SyncMapChromeStrata()
 		RefreshStage()
 		return
@@ -875,21 +1185,64 @@ function ns.InitMapChrome()
 	end
 
 	LayoutUnifiedMapRegion(false)
-	RestoreWindowPosition()
+	RestoreWindowPosition(true)
 	SyncMapChromeStrata()
 	RefreshStage()
 
 	if not state.navHooked then
 		state.navHooked = true
 		ns.AttachWindowDrag(WorldMapFrame)
+		if WorldMapFrame.SetPoint then
+			hooksecurefunc(WorldMapFrame, "SetPoint", OnWorldMapSetPoint)
+		end
+		if WorldMapFrame.SetScale then
+			hooksecurefunc(WorldMapFrame, "SetScale", OnWorldMapSetScale)
+		end
 		if type(UpdateUIPanelPositions) == "function" then
-			hooksecurefunc("UpdateUIPanelPositions", RestoreWindowPosition)
+			hooksecurefunc("UpdateUIPanelPositions", function(frame)
+				RestoreWindowPosition(frame == WorldMapFrame or IsWorldMapLeftPanel())
+			end)
+		end
+		if type(ShowUIPanel) == "function" then
+			hooksecurefunc("ShowUIPanel", function(frame)
+				local shown = WorldMapFrame and WorldMapFrame:IsShown()
+				if shown or frame == WorldMapFrame or IsWorldMapLeftPanel() then
+					RestoreWindowPosition(not shown)
+					if shown then ScheduleWindowPositionSync() end
+				end
+			end)
+		end
+		if type(HideUIPanel) == "function" then
+			hooksecurefunc("HideUIPanel", function()
+				local shown = WorldMapFrame and WorldMapFrame:IsShown()
+				if shown or IsWorldMapLeftPanel() then
+					RestoreWindowPosition(not shown)
+					if shown then ScheduleWindowPositionSync() end
+				end
+			end)
+		end
+		if type(RestoreUIPanelArea) == "function" then
+			hooksecurefunc("RestoreUIPanelArea", function(frame)
+				local shown = WorldMapFrame and WorldMapFrame:IsShown()
+				if shown or frame == WorldMapFrame or IsWorldMapLeftPanel() then
+					RestoreWindowPosition(not shown)
+				end
+			end)
 		end
 		if type(UpdateScaleForFitForOpenPanels) == "function" then
-			hooksecurefunc("UpdateScaleForFitForOpenPanels", RestoreWindowPosition)
+			hooksecurefunc("UpdateScaleForFitForOpenPanels", function()
+				RestoreWindowPosition(IsWorldMapLeftPanel())
+			end)
 		end
 		if WorldMapFrame.SynchronizeDisplayState then
-			hooksecurefunc(WorldMapFrame, "SynchronizeDisplayState", RestoreWindowPosition)
+			hooksecurefunc(WorldMapFrame, "SynchronizeDisplayState", function()
+				RestoreWindowPosition(false)
+			end)
+		end
+		if WorldMapFrame.SetDisplayState then
+			hooksecurefunc(WorldMapFrame, "SetDisplayState", function()
+				RestoreWindowPosition(false)
+			end)
 		end
 		if WorldMapFrame.UpdateSpacerFrameAnchoring then
 			hooksecurefunc(WorldMapFrame, "UpdateSpacerFrameAnchoring", function()
@@ -900,7 +1253,7 @@ function ns.InitMapChrome()
 		hooksecurefunc(WorldMapFrame, "Minimize", function()
 			HideDefaultWorldMapChrome()
 			LayoutUnifiedMapRegion(true)
-			RestoreWindowPosition()
+			RestoreWindowPosition(false)
 			SyncMapChromeStrata()
 		end)
 		hooksecurefunc(WorldMapFrame, "OnMapChanged", function()
@@ -909,8 +1262,10 @@ function ns.InitMapChrome()
 		WorldMapFrame:HookScript("OnShow", function()
 			SuppressQuestMapFrame()
 			HideDefaultWorldMapChrome()
+			SyncMapChromeStrata()
 			LayoutUnifiedMapRegion(false)
-			RestoreWindowPosition()
+			RestoreWindowPosition(false)
+			ScheduleWindowPositionSync()
 			if state.pendingCanvasResize and not InCombatLockdown() then
 				local mapSC = WorldMapFrame.ScrollContainer
 				if mapSC and mapSC.mapID and mapSC.OnCanvasSizeChanged then
@@ -928,6 +1283,11 @@ function ns.InitMapChrome()
 		end)
 		WorldMapFrame:HookScript("OnHide", function()
 			StopWindowDrag(true)
+			-- Drop fixed backing frame levels to 0 on hide so a reopened WorldMapFrame at a lower
+			-- UIPanel level never flashes the dark chrome/stage backing above ScrollContainer.
+			if state.mapChrome then state.mapChrome:SetFrameLevel(0) end
+			if state.mapBorder then state.mapBorder:SetFrameLevel(0) end
+			if ns.ResetMapStageFrameLevel then ns.ResetMapStageFrameLevel() end
 		end)
 	end
 

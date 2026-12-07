@@ -2,7 +2,7 @@
 ## Title: |cffd4a94eDave's|r Map (textures)
 ## Notes: OpenMap's seamless world map and dungeon map art and tables for Dave's Map.
 ## Author: davidwhit5 (OpenMap: MIT, LICENSE-OpenMap.txt; map art: Blizzard, NOTICE-OpenMap.md)
-## Version: 0.8.10.2
+## Version: 0.8.15
 ## IconTexture: Interface\Icons\INV_Misc_Map_01
 
 Init.lua
@@ -23,5 +23,9 @@ Data\MinimapLOD.lua
 Data\Places.lua
 Data\Reveal.lua
 Data\Tones.lua
+Data\Battlegrounds.lua
+Data\Fog.lua
+Data\GapFills.lua
 Data\Tiles.lua
+Data\ZoneArt.lua
 Export.lua

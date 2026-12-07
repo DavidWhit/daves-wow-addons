@@ -83,13 +83,27 @@ local TAB_DEFS = {
 		icon = "tab_dungeon",
 		tip = "Select any dungeon or raid to view only its quests, prerequisite chains, floor map, bosses, and drop tables (independent from Zone tab).",
 	},
+	{
+		key = "gather",
+		label = "Gathering",
+		icon = "tab_gather",
+		tip = "Select or search any gathering material (Ore, Herbs, Skin, Fish) to see all zones where it is found as a sub-category.",
+	},
+	{
+		key = "drops",
+		label = "World Drops",
+		icon = "tab_drops",
+		tip = "Browse and search all known Rare Spawn drops, World Bosses, BoE World Epics, World Events, Companion Pets, Recipes, and Trade drops labeled by zone.",
+	},
 }
 
 ---------------------------------------------------------------------------
 -- Chrome Layout & Prominent Reference-Layer Status Bar
 ---------------------------------------------------------------------------
 local function SyncToolbarToggles()
-	local showTracked = (ns.db and ns.db.panelTab) == "tracker"
+	local tab = (ns.db and ns.db.panelTab) or "layers"
+	local showTracked = tab == "tracker"
+	local showMinimal = tab ~= "gather" and tab ~= "drops"
 	if ui.trackedBtn then
 		ui.trackedBtn:SetShown(showTracked)
 		if ui.trackedBtn.SetToggleState then
@@ -99,11 +113,31 @@ local function SyncToolbarToggles()
 			GameTooltip:Hide()
 		end
 	end
-	if ui.minimalBtn and ui.minimalBtn.SetToggleState then
-		ui.minimalBtn:SetToggleState(ns.db ~= nil and ns.db.minimalQuestInfo == true, "Minimal", "Full")
+	if ui.minimalBtn then
+		ui.minimalBtn:SetShown(showMinimal)
+		if ui.minimalBtn.SetToggleState then
+			ui.minimalBtn:SetToggleState(ns.db ~= nil and ns.db.minimalQuestInfo == true, "Minimal", "Full")
+		end
+		if not showMinimal and GameTooltip:IsShown() and GameTooltip:GetOwner() == ui.minimalBtn then
+			GameTooltip:Hide()
+		end
 	end
-	if ui.search and ui.backBtn and ui.minimalBtn then
-		local target = (showTracked and ui.trackedBtn) or ui.minimalBtn
+	if ui.search and ui.search.Instructions then
+		local wantHint
+		if tab == "gather" then
+			wantHint = "Search materials or zones..."
+		elseif tab == "drops" then
+			wantHint = "Search rare & world drops, mobs, zones..."
+		else
+			wantHint = SEARCH or "Search"
+		end
+		if ui.searchHint ~= wantHint then
+			ui.searchHint = wantHint
+			ui.search.Instructions:SetText(wantHint)
+		end
+	end
+	if ui.search and ui.backBtn and ui.findBtn then
+		local target = (showTracked and ui.trackedBtn) or (showMinimal and ui.minimalBtn) or ui.findBtn
 		if ui.searchRightAnchor ~= target then
 			ui.searchRightAnchor = target
 			ui.search:ClearAllPoints()
@@ -159,6 +193,18 @@ local function UpdateChromeLayout()
 
 	ui.layerBar:Hide()
 	ui.zoneBar:Hide()
+	if ui.gatherSkillBar and (searching or inDetails or tab ~= "gather") then
+		ui.gatherSkillBar:Hide()
+	end
+	if ui.gatherSelect and (searching or inDetails or tab ~= "gather") then
+		if ui.gatherSelect.IsMenuOpen and ui.gatherSelect:IsMenuOpen() and ui.gatherSelect.CloseMenu then
+			ui.gatherSelect:CloseMenu()
+		end
+		ui.gatherSelect:Hide()
+	end
+	if ui.dropsBar and (searching or inDetails or tab ~= "drops") then
+		ui.dropsBar:Hide()
+	end
 	if ui.zoneSelect and (searching or inDetails or tab ~= "zone") then
 		if ui.zoneSelect.IsMenuOpen and ui.zoneSelect:IsMenuOpen() and ui.zoneSelect.CloseMenu then
 			ui.zoneSelect:CloseMenu()
@@ -171,10 +217,18 @@ local function UpdateChromeLayout()
 		end
 		ui.dungSelect:Hide()
 	end
+	if ui.dungMapBtn and (searching or inDetails or tab ~= "dungeon") then
+		ui.dungMapBtn:Hide()
+	end
+	if (searching or inDetails or tab ~= "dungeon" or (ui.openBossModelKey and not ui.openBossModelInScope)) and ns.CloseBossModel then
+		ns.CloseBossModel()
+	end
 
 	local onBaseLayer = tab == "layers" or tab == "tracker"
 	local clickQ = (onBaseLayer and ns.ActiveFocusQuest) and ns.ActiveFocusQuest() or nil
 	local focused = onBaseLayer and ((ns.Focused and ns.Focused()) or (clickQ ~= nil))
+	local gatherSearching = (not searching) and (tab == "gather") and (ns.GatherSearchText and ns.GatherSearchText() ~= "")
+	local dropsSearching = (not searching) and (tab == "drops") and (ns.DropsSearchText and ns.DropsSearchText() ~= "")
 	if searching then
 		ui.layerBar:ClearAllPoints()
 		ui.layerBar:SetPoint("TOPLEFT", LIST_PAD, curY)
@@ -185,6 +239,24 @@ local function UpdateChromeLayout()
 		ui.layerBar.label:SetPoint("LEFT", 10, 0)
 		ui.layerBar.label:SetPoint("RIGHT", ui.layerBar.actionBtn, "LEFT", -8, 0)
 		ui.layerBar.label:SetText(("|cffffd200Search:|r %d match%s"):format(#ui.found, #ui.found == 1 and "" or "es"))
+		ui.layerBar.actionBtn.text:SetText("|cffe8d8a8Clear|r")
+		ui.layerBar.actionBtn:SetWidth(62)
+		ui.layerBar.actionBtn.mode = "search"
+		ui.layerBar:Show()
+		curY = curY - 34
+	elseif gatherSearching or dropsSearching then
+		local tot = gatherSearching
+			and ((ns.GatherSearchCount and ns.GatherSearchCount()) or 0)
+			or ((ns.DropsSearchCount and ns.DropsSearchCount()) or 0)
+		ui.layerBar:ClearAllPoints()
+		ui.layerBar:SetPoint("TOPLEFT", LIST_PAD, curY)
+		ui.layerBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+		ui.layerBar:SetBackdropColor(0.11, 0.10, 0.07, 0.92)
+		ui.layerBar:SetBackdropBorderColor(0.68, 0.54, 0.25, 0.85)
+		ui.layerBar.label:ClearAllPoints()
+		ui.layerBar.label:SetPoint("LEFT", 10, 0)
+		ui.layerBar.label:SetPoint("RIGHT", ui.layerBar.actionBtn, "LEFT", -8, 0)
+		ui.layerBar.label:SetText(("|cffffd200Search:|r %d match%s"):format(tot, tot == 1 and "" or "es"))
 		ui.layerBar.actionBtn.text:SetText("|cffe8d8a8Clear|r")
 		ui.layerBar.actionBtn:SetWidth(62)
 		ui.layerBar.actionBtn.mode = "search"
@@ -270,9 +342,20 @@ local function UpdateChromeLayout()
 			ui.dungSelectKey = selKey
 			ui.dungSelectLabel = selLabel
 			ui.dungSelectIsAuto = selIsAuto == true
+			local hasDungMap = (ns.ActiveDungeonHasMap and ns.ActiveDungeonHasMap()) == true
 			ui.dungSelect:ClearAllPoints()
 			ui.dungSelect:SetPoint("TOPLEFT", LIST_PAD, curY)
-			ui.dungSelect:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			if ui.dungMapBtn and hasDungMap then
+				local mapOpen = (ns.IsDungeonViewShown and ns.IsDungeonViewShown()) == true
+				ui.dungMapBtn:ClearAllPoints()
+				ui.dungMapBtn:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+				ui.dungMapBtn:SetToggleState(mapOpen, "Dungeon Map", "World Map")
+				ui.dungMapBtn:Show()
+				ui.dungSelect:SetPoint("TOPRIGHT", ui.dungMapBtn, "TOPLEFT", -4, 0)
+			else
+				if ui.dungMapBtn then ui.dungMapBtn:Hide() end
+				ui.dungSelect:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			end
 			if ui.dungSelect.OverrideText then
 				ui.dungSelect:OverrideText(selLabel or "Select Dungeon...")
 			elseif ui.dungSelect.SetText then
@@ -301,6 +384,46 @@ local function UpdateChromeLayout()
 			ui.zoneBar.left:SetText(lbl)
 			ui.zoneBar.right:SetText(total > 0 and ("%d/%d (%d%%)"):format(done, total, pct) or (di.raid and "Raid" or "Dungeon"))
 			ui.zoneBar:Show()
+			curY = curY - 26
+		end
+	elseif not searching and not inDetails and tab == "gather" then
+		if ui.gatherSkillBar then
+			local curSkill = ns.GatherSkill and ns.GatherSkill() or "m"
+			ui.gatherSkillBar:ClearAllPoints()
+			ui.gatherSkillBar:SetPoint("TOPLEFT", LIST_PAD, curY)
+			ui.gatherSkillBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			for _, btn in ipairs(ui.gatherSkillBar.btns) do
+				btn:SetToggleState((not gatherSearching) and btn.skillKey == curSkill, btn.skillLabel, btn.skillLabel)
+			end
+			ui.gatherSkillBar:Show()
+			curY = curY - 30
+		end
+		if ui.gatherSelect and ns.GatherSelectState then
+			local selKey, selLabel = ns.GatherSelectState()
+			ui.gatherSelectKey = selKey
+			ui.gatherSelectLabel = selLabel
+			ui.gatherSelect:ClearAllPoints()
+			ui.gatherSelect:SetPoint("TOPLEFT", LIST_PAD, curY)
+			ui.gatherSelect:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			local dispLabel = gatherSearching and "All Skills (Searching)" or (selLabel or "All Materials")
+			if ui.gatherSelect.OverrideText then
+				ui.gatherSelect:OverrideText(dispLabel)
+			elseif ui.gatherSelect.SetText then
+				ui.gatherSelect:SetText(dispLabel)
+			end
+			ui.gatherSelect:Show()
+			curY = curY - 28
+		end
+	elseif not searching and not inDetails and tab == "drops" then
+		if ui.dropsBar then
+			local curFlt = ns.DropsFilter and ns.DropsFilter() or "all"
+			ui.dropsBar:ClearAllPoints()
+			ui.dropsBar:SetPoint("TOPLEFT", LIST_PAD, curY)
+			ui.dropsBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			for _, btn in ipairs(ui.dropsBar.btns) do
+				btn:SetToggleState(btn.filterKey == curFlt, btn.filterLabel, btn.filterLabel)
+			end
+			ui.dropsBar:Show()
 			curY = curY - 26
 		end
 	end
@@ -675,6 +798,7 @@ local function AnchorPanelToChrome()
 		ui.styleBtn:SetActive(ns.IsStyleDialogOpen())
 	end
 	SyncToolbarToggles()
+	if ns.SyncBossModelViewport then ns.SyncBossModelViewport() end
 end
 ns.SyncPanelDock = AnchorPanelToChrome
 
@@ -727,6 +851,9 @@ function ns.ApplyPanelStyle()
 	local curScale = SafeNum(ui.panel:GetScale()) or 1
 	if math.abs(curScale - 1) > 0.001 then
 		ui.panel:SetScale(1)
+	end
+	if ns.SyncBossModelViewport then
+		ns.SyncBossModelViewport()
 	end
 end
 
@@ -842,6 +969,9 @@ local function ToolbarIconButton(parent, texturePath, tipTitle, tipBody, onClick
 		GameTooltip:Show()
 	end)
 	b:SetScript("OnLeave", GameTooltip_Hide)
+	b:SetScript("OnHide", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
 	return b
 end
 
@@ -906,6 +1036,9 @@ local function ToolbarTogglePill(parent, width, onClick, getTip)
 		GameTooltip:Show()
 	end)
 	b:SetScript("OnLeave", GameTooltip_Hide)
+	b:SetScript("OnHide", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
 	return b
 end
 
@@ -1230,6 +1363,121 @@ function ns.InitPanel()
 	zoneBar.left:SetWordWrap(false)
 	zoneBar:Hide()
 
+	-- Gathering skill pills (`Mining`, `Herbalism`, `Skinning`, `Fishing`) at the top of the Gathering tab
+	local gatherSkillBar = CreateFrame("Frame", nil, content)
+	ui.gatherSkillBar = gatherSkillBar
+	gatherSkillBar:SetHeight(22)
+	gatherSkillBar.btns = {}
+	local gsDefs = ns.GATHER_SKILL_DEFS or {}
+	local prevSBtn = nil
+	for _, sd in ipairs(gsDefs) do
+		local sKey, sLbl, sTip = sd.key, sd.label, sd.tip
+		local sbBtn = ToolbarTogglePill(gatherSkillBar, sd.w or 60, function()
+			if ui.gatherSelect and ui.gatherSelect.IsMenuOpen and ui.gatherSelect:IsMenuOpen() and ui.gatherSelect.CloseMenu then
+				ui.gatherSelect:CloseMenu()
+			end
+			local hadSearch = ns.GatherSearchText and ns.GatherSearchText() ~= ""
+			if not hadSearch and (ns.GatherSkill and ns.GatherSkill() == sKey)
+				and (not ns.SelectedGatherMaterial or ns.SelectedGatherMaterial() == nil) then
+				return
+			end
+			if ns.PushNavState then ns.PushNavState("gather_skill") end
+			if hadSearch and ns.SetSearchQuiet then
+				ns.SetSearchQuiet("")
+			end
+			if ns.SetGatherSkill then
+				ns.SetGatherSkill(sKey, false, false, hadSearch)
+			end
+		end, function()
+			return sLbl, sTip
+		end)
+		sbBtn.skillKey = sKey
+		sbBtn.skillLabel = sLbl
+		if prevSBtn then
+			sbBtn:SetPoint("LEFT", prevSBtn, "RIGHT", 4, 0)
+		else
+			sbBtn:SetPoint("LEFT", gatherSkillBar, "LEFT", 0, 0)
+		end
+		prevSBtn = sbBtn
+		gatherSkillBar.btns[#gatherSkillBar.btns + 1] = sbBtn
+	end
+	gatherSkillBar:Hide()
+
+	-- Material type selector dropdown right below the Gathering skill pills (scoped to active skill)
+	local gatherSelect = TryTemplate("DropdownButton", nil, content, "WowStyle1DropdownTemplate")
+	if gatherSelect and gatherSelect.SetupMenu then
+		gatherSelect:SetHeight(24)
+		gatherSelect:Hide()
+		if not InCombatLockdown() and gatherSelect.RegisterForMouse then
+			gatherSelect:RegisterForMouse("LeftButtonDown", "LeftButtonUp", "Button4Up")
+		end
+		gatherSelect:HookScript("OnMouseUp", function(_, button)
+			if button == "Button4" and ns.GoBack then ns.GoBack() end
+		end)
+		local function IsSelectedMat(val)
+			return (ui.gatherSelectKey or "__all__") == val
+		end
+		local function OnPickMat(val)
+			local hadSearch = ns.GatherSearchText and ns.GatherSearchText() ~= ""
+			if not hadSearch and val == (ui.gatherSelectKey or "__all__") then
+				return
+			end
+			if ns.PushNavState then ns.PushNavState("gather_select") end
+			if hadSearch and ns.SetSearchQuiet then
+				ns.SetSearchQuiet("")
+			end
+			if ns.SelectGatherMaterial then
+				ns.SelectGatherMaterial(val, true, false, hadSearch)
+			end
+		end
+		gatherSelect:SetupMenu(function(_, root)
+			if root.SetScrollMode then root:SetScrollMode(380) end
+			local list, spec = nil, nil
+			if ns.GatherSkillMaterials then
+				list, spec = ns.GatherSkillMaterials()
+			end
+			local allLbl = (spec and spec.allLabel) or "All Materials"
+			root:CreateRadio(allLbl, IsSelectedMat, OnPickMat, "__all__")
+			if list and #list > 0 then
+				root:CreateDivider()
+				root:CreateTitle(("|c%s%s|r"):format((spec and spec.color) or "ffffd200", (spec and spec.menuTitle) or "Materials"))
+				for _, e in ipairs(list) do
+					local nz = e.zones and #e.zones or 0
+					local lbl = ("|T%s:13:13:0:0:64:64:5:59:5:59|t |c%s%s|r |cff999999(%d %s)|r"):format(
+						tostring(e.icon or 134400), e.color or "ffe6b36a", e.name or "", nz, nz == 1 and "zone" or "zones")
+					root:CreateRadio(lbl, IsSelectedMat, OnPickMat, e.entryKey)
+				end
+			end
+		end)
+		ui.gatherSelect = gatherSelect
+	end
+
+	-- Category filter pill bar at the top of the World Drops tab
+	local dropsBar = CreateFrame("Frame", nil, content)
+	ui.dropsBar = dropsBar
+	dropsBar:SetHeight(22)
+	dropsBar.btns = {}
+	local dDefs = ns.DROPS_FILTER_DEFS or {}
+	local prevDBtn = nil
+	for _, fd in ipairs(dDefs) do
+		local fKey, fLbl, fTip = fd.key, fd.label, fd.tip
+		local dbBtn = ToolbarTogglePill(dropsBar, fd.w or 44, function()
+			if ns.SetDropsFilter then ns.SetDropsFilter(fKey) end
+		end, function()
+			return fLbl, fTip
+		end)
+		dbBtn.filterKey = fKey
+		dbBtn.filterLabel = fLbl
+		if prevDBtn then
+			dbBtn:SetPoint("LEFT", prevDBtn, "RIGHT", 3, 0)
+		else
+			dbBtn:SetPoint("LEFT", dropsBar, "LEFT", 0, 0)
+		end
+		prevDBtn = dbBtn
+		dropsBar.btns[#dropsBar.btns + 1] = dbBtn
+	end
+	dropsBar:Hide()
+
 	-- Zone selector dropdown at the top of the Zone tab (independent from Dungeon tab selection)
 	local zoneSelect = TryTemplate("DropdownButton", nil, content, "WowStyle1DropdownTemplate")
 	if zoneSelect and zoneSelect.SetupMenu then
@@ -1426,6 +1674,18 @@ function ns.InitPanel()
 		ui.dungSelect = fb
 	end
 
+	-- Toggle pill beside the Dungeon dropdown: swaps the left map pane between the Dungeon Map and World Map.
+	ui.dungMapBtn = ToolbarTogglePill(content, 92, function()
+		if ns.ToggleActiveDungeonMap then ns.ToggleActiveDungeonMap() end
+	end, function()
+		if ns.IsDungeonViewShown and ns.IsDungeonViewShown() then
+			return "Map View: Dungeon Map", "Showing this dungeon's floor map and boss pins.\nClick to switch back to the World Map."
+		end
+		return "Map View: World Map", "Showing the World Map with outdoor quest starters and the dungeon entrance.\nClick to show the Dungeon Map."
+	end)
+	ui.dungMapBtn:SetHeight(24)
+	ui.dungMapBtn:Hide()
+
 	ui.divider = content:CreateTexture(nil, "ARTWORK")
 	ui.divider:SetColorTexture(1, 1, 1, 0.14)
 	ui.divider:SetHeight(1)
@@ -1438,10 +1698,13 @@ function ns.InitPanel()
 	list:SetScript("OnMouseUp", function(_, button)
 		if button == "Button4" then ns.GoBack() end
 	end)
-	list:SetScript("OnMouseWheel", function(_, delta)
-		ui.scrollPx = (ui.scrollPx or 0) - delta * 48
+	function ns.ScrollPanelList(delta)
+		ui.scrollPx = (ui.scrollPx or 0) - (delta or 0) * 48
 		ns.RenderPanelRows()
 		if ui.lastKey then ui.scrollByKey[ui.lastKey] = ui.scrollPx end
+	end
+	list:SetScript("OnMouseWheel", function(_, delta)
+		ns.ScrollPanelList(delta)
 	end)
 	local listBg = list:CreateTexture(nil, "BACKGROUND")
 	listBg:SetColorTexture(0, 0, 0, 0.08)
@@ -1551,9 +1814,13 @@ function ns.InitPanel()
 		if ui.dungSelect and ui.dungSelect.IsMenuOpen and ui.dungSelect:IsMenuOpen() and ui.dungSelect.CloseMenu then
 			ui.dungSelect:CloseMenu()
 		end
+		if ui.gatherSelect and ui.gatherSelect.IsMenuOpen and ui.gatherSelect:IsMenuOpen() and ui.gatherSelect.CloseMenu then
+			ui.gatherSelect:CloseMenu()
+		end
 		if ui.pinBtn then ui.pinBtn:SetActive(false) end
 		if ns.DisarmPinMode then ns.DisarmPinMode() end
 		if ns.HideStyleDialog then ns.HideStyleDialog() end
+		if ns.DetachBossModel then ns.DetachBossModel(true) end
 	end)
 	ns.ApplyPanelStyle()
 	ns.UpdatePanel()

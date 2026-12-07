@@ -23,6 +23,9 @@ function ns.RestoreDefaultSettings()
 	ns.Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 	db.enabled = true
 	db.mapBanner = true
+	db.mapBannerGather = true
+	db.mapBannerMyProfOnly = false
+	db.mapBannerMinimized = false
 	if ns.SetNodeShimmer then ns.SetNodeShimmer(false) else db.nodeShimmer = false end
 	db.hideCompleted = false
 	db.trackMyZone = true
@@ -55,23 +58,26 @@ function ns.RestoreDefaultSettings()
 		stitch.db.icons = true
 		stitch.db.autoSwitch = true
 		stitch.db.openZoomed = true
+		stitch.db.gapFills = true
+		if ns.SetUnexploredMode then ns.SetUnexploredMode("dim") else stitch.db.unexplored = "dim" end
 		if stitch.SetDungeonMaps then stitch.SetDungeonMaps(true) end
 	end
 	if ns.SetRefLayer then ns.SetRefLayer(nil, true) end
 	if ns.OnFactionsChanged then ns.OnFactionsChanged() end
 	if ns.UpdateFocus then ns.UpdateFocus(true) end
-	if ns.TrackZoneQuests then ns.TrackZoneQuests() end
+	if ns.TrackZoneQuests then ns.TrackZoneQuests(true) end
 	if ns.RefreshGroupQuestCounts then ns.RefreshGroupQuestCounts() end
 	if ns.UpdatePanel then ns.UpdatePanel() end
 	if ns.ApplyPanelStyle then ns.ApplyPanelStyle() end
 	if ns.RefreshStyleDialog then ns.RefreshStyleDialog() end
+	if ns.InvalidateMapBanner then ns.InvalidateMapBanner() end
 	if ns.RefreshControls then ns.RefreshControls() end
 	if ns.Refresh then ns.Refresh() end
 	for _, k in ipairs({
 		"enabled", "trackMyZone", "hideCompleted", "focusQuest", "groupQuestCount",
-		"trackerTrackedOnly", "minimalQuestInfo", "mapBanner", "nodeShimmer",
+		"trackerTrackedOnly", "minimalQuestInfo", "mapBanner", "mapBannerGather", "mapBannerMyProfOnly", "nodeShimmer",
 		"pinScale", "panelScale", "background", "backgroundStyle",
-		"seamless", "dungeonMaps", "autoSwitch", "openZoomed",
+		"seamless", "dungeonMaps", "autoSwitch", "openZoomed", "gapFills", "unexplored",
 	}) do
 		ns.NotifySetting(k)
 	end
@@ -135,7 +141,7 @@ function ns:InitOptions()
 	trackZone:SetValueChangedCallback(function()
 		if syncingSettings then return end
 		ns.RefreshOptions()
-		if ns.TrackZoneQuests then ns.TrackZoneQuests() end
+		if ns.TrackZoneQuests then ns.TrackZoneQuests(true) end
 	end)
 
 	local hideCompleted = Settings.RegisterAddOnSetting(category, ADDON .. "_hideCompleted", "hideCompleted", ns.db,
@@ -192,11 +198,30 @@ function ns:InitOptions()
 
 	local mapBanner = Settings.RegisterAddOnSetting(category, ADDON .. "_mapBanner", "mapBanner", ns.db,
 		Settings.VarType.Boolean, "Show zone & coordinates banner", true)
-	Settings.CreateCheckbox(category, mapBanner, "Shows a compact pill at the top of the map canvas with the zone's name, difficulty-coloured level range, and cursor/player coordinates.")
+	Settings.CreateCheckbox(category, mapBanner, "Shows a compact minimizable pill at the bottom of the map canvas with the zone's name, difficulty-coloured level range, and cursor/player coordinates.")
 	mapBanner:SetValueChangedCallback(function()
 		if syncingSettings then return end
+		if ns.InvalidateMapBanner then ns.InvalidateMapBanner() end
 		ns.RefreshOptions()
 		if ns.Refresh then ns.Refresh() end
+	end)
+
+	local mapBannerGather = Settings.RegisterAddOnSetting(category, ADDON .. "_mapBannerGather", "mapBannerGather", ns.db,
+		Settings.VarType.Boolean, "Show zone gathering materials", true)
+	Settings.CreateCheckbox(category, mapBannerGather, "Shows the zone's Mining ores, Herbalism herbs, Skinning leather tiers, and Fishing catches right below the coordinates inside the bottom map banner.")
+	mapBannerGather:SetValueChangedCallback(function()
+		if syncingSettings then return end
+		if ns.InvalidateMapBanner then ns.InvalidateMapBanner() end
+		ns.RefreshOptions()
+	end)
+
+	local mapBannerMyProfOnly = Settings.RegisterAddOnSetting(category, ADDON .. "_mapBannerMyProfOnly", "mapBannerMyProfOnly", ns.db,
+		Settings.VarType.Boolean, "Filter map materials to my professions", false)
+	Settings.CreateCheckbox(category, mapBannerMyProfOnly, "When showing gathering materials in the bottom map banner, display only the gathering professions learned by this character.")
+	mapBannerMyProfOnly:SetValueChangedCallback(function()
+		if syncingSettings then return end
+		if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
+		ns.RefreshOptions()
 	end)
 
 	local nodeShimmer = Settings.RegisterAddOnSetting(category, ADDON .. "_nodeShimmer", "nodeShimmer", ns.db,
@@ -304,6 +329,39 @@ function ns:InitOptions()
 			if syncingSettings then return end
 			ns.RefreshOptions()
 		end)
+
+		local gapFills = Settings.RegisterAddOnSetting(category, ADDON .. "_gapFills", "gapFills", stitch.db,
+			Settings.VarType.Boolean, "Fill gaps between zones", true)
+		Settings.CreateCheckbox(category, gapFills, "Paint hand-drawn terrain across the unmapped gaps between zones and enable OpenMap's pre-baked zoom-transition tiles.")
+		gapFills:SetValueChangedCallback(function()
+			if syncingSettings then return end
+			if stitch.Refresh then stitch:Refresh() end
+			ns.RefreshOptions()
+		end)
+
+		if Settings.RegisterProxySetting and Settings.CreateDropdown and Settings.CreateControlTextContainer and ns.UNEXPLORED_MODES then
+			local unexplored = Settings.RegisterProxySetting(
+				category,
+				ADDON .. "_unexplored",
+				Settings.VarType.String,
+				"Unexplored areas",
+				"dim",
+				function() return ns.UnexploredMode and ns.UnexploredMode() or "dim" end,
+				function(v)
+					if syncingSettings then return end
+					if ns.SetUnexploredMode then ns.SetUnexploredMode(v) end
+					ns.RefreshOptions()
+				end
+			)
+			local function GetUnexploredOptions()
+				local container = Settings.CreateControlTextContainer()
+				for _, m in ipairs(ns.UNEXPLORED_MODES) do
+					container:Add(m.key, m.name)
+				end
+				return container:GetData()
+			end
+			Settings.CreateDropdown(category, unexplored, GetUnexploredOptions, "How unexplored areas appear on the seamless world map: Dark shadow (smooth dark shading), Revealed (full brightness), or Hidden (blank parchment).")
+		end
 	end
 
 	if Settings.RegisterProxySetting and ns.BLIZZ_MAP_FILTERS and ns.GetBlizzMapFilter and ns.SetBlizzMapFilter then
@@ -342,7 +400,7 @@ end
 -- Map Settings & Style Dialog (two-column HUD Edit Mode dialog: Look + Map Tracking)
 ---------------------------------------------------------------------------
 do
-	local STYLE_W, STYLE_H = 540, 408
+	local STYLE_W, STYLE_H = 540, 456
 	local PAD_X, COL_W, COL_GAP = 22, 236, 24
 	local COL2_X = PAD_X + COL_W + COL_GAP
 	local opt, controls
@@ -683,6 +741,39 @@ do
 			end,
 			"Which of Blizzard's standard backgrounds shows behind the unified Dave's Map window.")
 
+		local stitch = ns.OM and ns.OM:GetModule("worldmap")
+		if stitch and stitch.db and not ns.OpenMapOn() and ns.UNEXPLORED_MODES then
+			StyleDropdown(opt, PAD_X, -268, COL_W, "Unexplored areas", ns.UNEXPLORED_MODES,
+				function() return ns.UnexploredMode and ns.UnexploredMode() or "dim" end,
+				function(key)
+					if ns.SetUnexploredMode then ns.SetUnexploredMode(key) end
+					if ns.NotifySetting then ns.NotifySetting("unexplored") end
+					if ns.OnLayerChanged then ns.OnLayerChanged() end
+				end,
+				"How unexplored areas appear on the seamless world map: Dark shadow (smooth dark shading), Revealed, or Hidden.")
+		end
+
+		StyleCheckbox(opt, PAD_X, -320, COL_W, "Show zone gathering materials",
+			function() return db.mapBannerGather ~= false end,
+			function(v)
+				db.mapBannerGather = v
+				ns.Sound(v and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+				if ns.NotifySetting then ns.NotifySetting("mapBannerGather") end
+				if ns.InvalidateMapBanner then ns.InvalidateMapBanner() end
+				if ns.OnLayerChanged then ns.OnLayerChanged() end
+			end,
+			"Show Mining ores, Herbalism herbs, Skinning leather tiers, and Fishing catches below the coordinates in the bottom map banner.")
+		StyleCheckbox(opt, PAD_X, -346, COL_W, "Only my gathering professions",
+			function() return db.mapBannerMyProfOnly == true end,
+			function(v)
+				db.mapBannerMyProfOnly = v
+				ns.Sound(v and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+				if ns.NotifySetting then ns.NotifySetting("mapBannerMyProfOnly") end
+				if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
+				if ns.OnLayerChanged then ns.OnLayerChanged() end
+			end,
+			"Filter the bottom map banner's gathering materials to only the gathering professions learned by this character.")
+
 		Header(opt, "Map Tracking & Filters", COL2_X, -48, COL_W)
 		local ty = -70
 		if ns.BLIZZ_MAP_FILTERS and ns.GetBlizzMapFilter and ns.SetBlizzMapFilter then
@@ -709,7 +800,7 @@ do
 				db.trackMyZone = v
 				ns.Sound(v and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
 				if ns.NotifySetting then ns.NotifySetting("trackMyZone") end
-				if ns.TrackZoneQuests then ns.TrackZoneQuests() end
+				if ns.TrackZoneQuests then ns.TrackZoneQuests(true) end
 				if ns.OnLayerChanged then ns.OnLayerChanged() end
 			end,
 			"Objective Tracker follows quests for your current zone; check or pin quests to keep them tracked across zones.")

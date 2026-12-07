@@ -62,6 +62,49 @@ local function HasMapPos(p)
 	return (p and p ~= 0 and P and ((P.zone[p] and P.zone[p] ~= 0) or (P.cont[p] and P.cont[p] ~= 0))) == true
 end
 
+local function ZoneOfMap(mapID)
+	local m, hops = mapID, 0
+	while type(m) == "number" and not issecretvalue(m) and m ~= 0 and hops < 12 do
+		local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(m)
+		if not info then return nil end
+		if info.mapType == Enum.UIMapType.Zone then return m end
+		if info.mapType < Enum.UIMapType.Zone then return nil end
+		m = info.parentMapID
+		hops = hops + 1
+	end
+	return nil
+end
+
+local function PlayerZoneMaps()
+	local best = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	if type(best) ~= "number" or issecretvalue(best) or best == 0 then return nil, nil end
+	return best, ZoneOfMap(best)
+end
+
+local function QuestMapInPlayerZone(questID)
+	if not (C_QuestLog and C_QuestLog.GetQuestsOnMap) then return nil end
+	local best, pZone = PlayerZoneMaps()
+	if not best then return nil end
+	local candidates = (pZone and pZone ~= best) and { best, pZone } or { best }
+	for _, m in ipairs(candidates) do
+		local ok, quests = pcall(C_QuestLog.GetQuestsOnMap, m)
+		if ok and type(quests) == "table" then
+			for _, info in ipairs(quests) do
+				if type(info) == "table" and not issecretvalue(info.questID) and info.questID == questID
+					and not (not issecretvalue(info.isQuestStart) and info.isQuestStart == true)
+					and not (not issecretvalue(info.isMapIndicatorQuest) and info.isMapIndicatorQuest == true) then
+					local im = info.mapID
+					if type(im) ~= "number" or issecretvalue(im) or im == 0
+						or im == best or im == pZone or (pZone and ZoneOfMap(im) == pZone) then
+						return m
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
 function ns.ActivePinTarget(pin)
 	local D = ns.DATA
 	if not (D and pin) then return pin end
@@ -72,8 +115,30 @@ function ns.ActivePinTarget(pin)
 	if st == "ready" and mappedEnd then
 		return mappedEnd
 	elseif st == "log" then
-		for _, o in ipairs(D.obj and D.obj[pin] or {}) do
-			if HasMapPos(o) then return o end
+		local objs = D.obj and D.obj[pin]
+		if objs and #objs > 0 then
+			local best, pZone = PlayerZoneMaps()
+			local q = (ns.LogQuestIDForPin and ns.LogQuestIDForPin(pin)) or (D.qid and D.qid[pin] ~= 0 and D.qid[pin]) or nil
+			local liveObjs = (#objs > 1 and q and C_QuestLog and C_QuestLog.GetQuestObjectives) and C_QuestLog.GetQuestObjectives(q) or nil
+			local firstMapped, firstUnfinished, hereMapped, hereUnfinished
+			for _, o in ipairs(objs) do
+				if HasMapPos(o) then
+					if not firstMapped then firstMapped = o end
+					local liveState = (liveObjs and ns.ObjectivePinLiveState) and ns.ObjectivePinLiveState(o, liveObjs) or "unknown"
+					local done = liveState == "finished"
+					if not done and not firstUnfinished then firstUnfinished = o end
+					local om = D.map and D.map[o]
+					local isHere = om and om ~= 0 and (om == best or (pZone and (om == pZone or ZoneOfMap(om) == pZone)))
+					if isHere then
+						if not hereMapped then hereMapped = o end
+						if not done and not hereUnfinished then hereUnfinished = o end
+					end
+				end
+			end
+			local pick = hereUnfinished or firstUnfinished or hereMapped or firstMapped
+			if pick then
+				return pick
+			end
 		end
 		if mappedEnd then return mappedEnd end
 	end
@@ -100,27 +165,34 @@ function ns.ActiveFocusQuest()
 end
 
 function ns.CollectTrackerQuests()
-	local pinned = (ns.db and ns.db.pinned) or {}
+	local pinned = ns.pinned or {}
 	local focusQ = ns.ActiveFocusQuest()
-	local buckets = { focused = {}, ready = {}, pinned = {}, tracking = {}, log = {} }
+	local buckets = { focused = {}, ready = {}, pinned = {}, tracking = {}, dungeon = {}, log = {} }
 	local seenQ = {}
+	local header = nil
 	local nEntries = ns.NumQuestLogEntries() or 0
 	for idx = 1, nEntries do
 		local info = ns.QuestInfo(idx)
-		if info and not info.isHeader and not info.isHidden and info.questID and info.questID ~= 0 and not issecretvalue(info.questID) then
-			local q = info.questID
-			if not seenQ[q] then
-				seenQ[q] = true
-				if focusQ and q == focusQ then
-					buckets.focused[#buckets.focused + 1] = q
-				elseif ns.QuestReady(q) then
-					buckets.ready[#buckets.ready + 1] = q
-				elseif pinned[q] then
-					buckets.pinned[#buckets.pinned + 1] = q
-				elseif ns.QuestWatched(q) then
-					buckets.tracking[#buckets.tracking + 1] = q
-				else
-					buckets.log[#buckets.log + 1] = q
+		if info then
+			if info.isHeader then
+				header = (type(info.title) == "string" and not issecretvalue(info.title) and info.title ~= "") and info.title or nil
+			elseif not info.isHidden and info.questID and not issecretvalue(info.questID) and info.questID ~= 0 then
+				local q = info.questID
+				if not seenQ[q] then
+					seenQ[q] = true
+					if focusQ and q == focusQ then
+						buckets.focused[#buckets.focused + 1] = q
+					elseif ns.QuestReady(q) then
+						buckets.ready[#buckets.ready + 1] = q
+					elseif pinned[q] and ns.QuestWatched(q) then
+						buckets.pinned[#buckets.pinned + 1] = q
+					elseif ns.QuestWatched(q) then
+						buckets.tracking[#buckets.tracking + 1] = q
+					elseif ns.DungeonInfoForQuestID and ns.DungeonInfoForQuestID(q, header) == true then
+						buckets.dungeon[#buckets.dungeon + 1] = q
+					else
+						buckets.log[#buckets.log + 1] = q
+					end
 				end
 			end
 		end
@@ -165,8 +237,21 @@ local function AddTrackedQuestPins(q, outSet, outQuestOf, outOwnerOf)
 				addedAny = true
 			end
 		else
-			for _, o in ipairs(D.obj and D.obj[p] or {}) do
-				if HasMapPos(o) then
+			local objs = D.obj and D.obj[p]
+			if objs and #objs > 0 then
+				local liveObjs = (#objs > 1 and C_QuestLog and C_QuestLog.GetQuestObjectives) and C_QuestLog.GetQuestObjectives(q) or nil
+				local mapped, active = {}, {}
+				for _, o in ipairs(objs) do
+					if HasMapPos(o) then
+						mapped[#mapped + 1] = o
+						local liveState = (liveObjs and ns.ObjectivePinLiveState) and ns.ObjectivePinLiveState(o, liveObjs) or "unknown"
+						if liveState ~= "finished" then
+							active[#active + 1] = o
+						end
+					end
+				end
+				local useObjs = #active > 0 and active or mapped
+				for _, o in ipairs(useObjs) do
 					outSet[o] = true
 					outQuestOf[o] = q
 					outOwnerOf[o] = p
@@ -488,7 +573,7 @@ function ns.RefreshRefLayerSet(zMap)
 	wipe(state.refPinState)
 	state.refCount = 0
 	local D, db = ns.DATA, ns.db
-	if db and (db.panelTab == "tracker" or db.panelTab == "layers") then
+	if db and (db.panelTab == "tracker" or db.panelTab == "layers" or db.panelTab == "gather" or db.panelTab == "drops") then
 		if state.refMode ~= nil or state.refPinnedMap ~= nil or state.sidebarDestZone ~= nil then
 			state.refMode = nil
 			state.refPinnedMap = nil
@@ -1060,12 +1145,14 @@ function ns.ShowQuestFocusMap(questID, fromSidebar)
 	end
 	if rawPin then
 		local target = ns.ActivePinTarget and ns.ActivePinTarget(rawPin) or rawPin
-		if target then
+		if target and HasMapPos(target) then
 			ns.ShowPinMap(target, false, fromSidebar, true)
 			return true
 		end
 	end
-	local mapID = ns.QuestUiMapID and ns.QuestUiMapID(questID, true) or (GetQuestUiMapID and GetQuestUiMapID(questID, true))
+	local mapID = QuestMapInPlayerZone(questID)
+		or (ns.QuestUiMapID and ns.QuestUiMapID(questID, true))
+		or (GetQuestUiMapID and GetQuestUiMapID(questID, true))
 	if type(mapID) == "number" and not issecretvalue(mapID) and mapID ~= 0 then
 		ns.ShowZoneMap(mapID, fromSidebar, true)
 		return true
@@ -1186,7 +1273,13 @@ end
 local function CentreQuest(q)
 	local _, S = ns.StitchWorld()
 	if not (WorldMapFrame and WorldMapFrame:IsShown() and Stitched() and S) then return end
-	local mapID = ns.QuestUiMapID and ns.QuestUiMapID(q, true) or (GetQuestUiMapID and GetQuestUiMapID(q, true))
+	local mapID = QuestMapInPlayerZone(q)
+	if mapID and not S.Rect(mapID) then
+		mapID = ZoneOfMap(mapID)
+	end
+	if not (mapID and S.Rect(mapID)) then
+		mapID = ns.QuestUiMapID and ns.QuestUiMapID(q, true) or (GetQuestUiMapID and GetQuestUiMapID(q, true))
+	end
 	if type(mapID) ~= "number" or issecretvalue(mapID) or mapID == 0 or not S.Rect(mapID) then return end
 	FlyToQuestOn(mapID, q, true)
 end

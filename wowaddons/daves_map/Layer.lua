@@ -779,7 +779,10 @@ OnUpdate = function()
 			end
 		end
 	end
-	local scale, zoom = WorldMapFrame:GetCanvasScale(), WorldMapFrame:GetCanvasZoomPercent()
+	local sc = WorldMapFrame.ScrollContainer
+	local scale = WorldMapFrame:GetCanvasScale()
+	local zoom = (sc and sc.HasZoomLevels and sc:HasZoomLevels() and sc.zoomLevels and #sc.zoomLevels > 0)
+		and WorldMapFrame:GetCanvasZoomPercent() or 0
 	local seamless = Seamless()
 	local sz = nil
 	if seamless and stitch and stitch.ViewNow then
@@ -793,7 +796,6 @@ OnUpdate = function()
 		view.dirty = true
 	end
 	view.wasAnimating = animating
-	local sc = WorldMapFrame.ScrollContainer
 	local sx, sy, sw, sh = sc:GetCurrentScrollX(), sc:GetCurrentScrollY(), sc:GetWidth(), sc:GetHeight()
 	local camMoved = scale ~= view.checkedScale or sx ~= view.checkedX or sy ~= view.checkedY or sw ~= view.checkedW or sh ~= view.checkedH
 	if camMoved then
@@ -906,7 +908,7 @@ local function OnHotClick()
 	if IsShiftKeyDown() or IsControlKeyDown() or pinArmed then
 		if stitch and stitch.SetPinMode then
 			stitch.SetPinMode(false)
-		elseif pinBtn and pinBtn.SetActive then
+		elseif not InCombatLockdown() and pinBtn and pinBtn.SetActive then
 			pinBtn:SetActive(false)
 		end
 		ns.SetWaypoint(pin)

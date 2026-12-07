@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -1092,6 +1093,18 @@ def check(path, flavors, no_luacheck=False):
                 add(severity, f"luacheck-{match.group(4)}{match.group(5)}", file, int(match.group(2)), match.group(6))
     elif not no_luacheck:
         add("info", "luacheck", "", 0, "luacheck not found: syntax and accidental-global checks skipped. Run scripts\\Install-WowDevTools.py.")
+
+    inv_script = os.path.join(addon_dir, "tools", "Check-Invariants.py")
+    if os.path.isfile(inv_script):
+        try:
+            spec = importlib.util.spec_from_file_location("addon_check_invariants", inv_script)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            check_fn = getattr(mod, "check_invariants", None)
+            if callable(check_fn):
+                check_fn(addon_dir, add)
+        except Exception as exc:
+            add("error", "addon-invariant", os.path.join("tools", "Check-Invariants.py"), 0, f"Invariant checker failed: {exc}")
 
     order = {"error": 0, "warn": 1, "info": 2}
     findings.sort(key=lambda item: (order[item["Severity"]], item["File"].casefold(), item["Line"]))

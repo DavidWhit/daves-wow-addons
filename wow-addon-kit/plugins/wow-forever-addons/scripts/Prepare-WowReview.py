@@ -22,6 +22,8 @@ HIGH_RISK_RX = re.compile(
     r"Secure\w*|hooksecurefunc|HookScript|SetScript|SetParent|SetAttribute|"
     r"InCombatLockdown|PLAYER_REGEN_\w+|"
     r"ContainerFrame\w*|ChatFrame\w*|BankFrame\w*|BankPanel\w*|PlayerFrame\w*|TargetFrame\w*|"
+    r"ObjectiveTracker\w*|AddQuestWatch|RemoveQuestWatch|GetQuestUiMapID|GetQuestsOnMap|"
+    r"QUEST_WATCH_LIST_CHANGED|QUEST_POI_UPDATE|"
     r"EditMode\b|issecretvalue|canaccessvalue|issecrettable|hasanysecretvalues|"
     r"ShowUIPanel|HideUIPanel|ToggleUIPanel|ToggleCharacter|CloseAllBags|OpenAllBags|ToggleAllBags|"
     r"SendAddonMessage\w*"
