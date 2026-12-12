@@ -33,7 +33,6 @@ local ROW_HEIGHTS = {
 	logquest = 28,
 	dung_open = 34,
 	boss = 30,
-	boss_model = ns.BOSS_MODEL_ROW_H or 204,
 	bcols = 19,
 	boss_drop = 22,
 	poi = 34,
@@ -964,7 +963,6 @@ end
 
 local function BuildDungeonItems()
 	local D = ns.DATA
-	ui.openBossModelInScope = false
 	local zMap, activeDung
 	if ns.ActiveDungeonContext then
 		zMap, activeDung = ns.ActiveDungeonContext()
@@ -1286,8 +1284,6 @@ local function BuildDungeonItems()
 					local dropCount = drops and math.floor(#drops / 2) or 0
 					local lootKey = tostring(bossInstID or d.name) .. ":" .. bossName
 					local lootExpanded = dropCount > 0 and ns.IsBossLootExpanded and ns.IsBossLootExpanded(lootKey) or false
-					local modelOpen = ns.IsBossModelOpen and ns.IsBossModelOpen(lootKey) == true or false
-					if modelOpen then ui.openBossModelInScope = true end
 					bossRows[#bossRows + 1] = {
 						kind = "boss",
 						num = bIdx,
@@ -1307,8 +1303,6 @@ local function BuildDungeonItems()
 						drops = drops,
 						lootKey = lootKey,
 						lootExpanded = lootExpanded,
-						modelKey = lootKey,
-						modelOpen = modelOpen,
 					}
 				end
 				ui.items[#ui.items + 1] = {
@@ -1321,21 +1315,6 @@ local function BuildDungeonItems()
 				if not bClosed then
 					for _, br in ipairs(bossRows) do
 						ui.items[#ui.items + 1] = br
-						if br.modelOpen then
-							ui.items[#ui.items + 1] = {
-								kind = "boss_model",
-								modelKey = br.modelKey,
-								bossName = br.title,
-								bossNum = br.bossNum,
-								isRare = br.isRare,
-								instID = br.instID,
-								dungeonName = br.dungeonName,
-								floorNum = br.floorNum,
-								numFloors = br.numFloors,
-								bossNote = br.bossNote,
-								inView = br.inView,
-							}
-						end
 						if br.lootExpanded and br.drops then
 							local drops = br.drops
 							ui.items[#ui.items + 1] = {
@@ -1687,7 +1666,6 @@ function ns.BuildPanelItems()
 	local top = 0
 	local wantPin = ui.revealPin
 	local wantBoss = ui.revealBoss
-	local wantModelKey = ui.revealBossModelKey
 	local wantQid = (wantPin and D.qid[wantPin] ~= 0) and D.qid[wantPin] or nil
 	local fallbackIdx, qidFallbackIdx = nil, nil
 	for idx, item in ipairs(ui.items) do
@@ -1705,8 +1683,6 @@ function ns.BuildPanelItems()
 			end
 		elseif wantBoss and item.kind == "boss" and item.title == wantBoss and not ui.revealItemIdx then
 			ui.revealItemIdx = idx
-		elseif wantModelKey and item.kind == "boss_model" and item.modelKey == wantModelKey and not ui.revealItemIdx then
-			ui.revealItemIdx = idx
 		end
 	end
 	ui.totalH = top
@@ -1717,8 +1693,6 @@ function ns.BuildPanelItems()
 		end
 	elseif wantBoss and ui.list and (ui.list:GetHeight() or 0) > 0 then
 		ui.revealBoss = nil
-	elseif wantModelKey and ui.list and (ui.list:GetHeight() or 0) > 0 then
-		ui.revealBossModelKey = nil
 	end
 
 	if key ~= ui.lastKey then

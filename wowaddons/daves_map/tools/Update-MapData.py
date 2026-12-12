@@ -1915,8 +1915,6 @@ def render_data_lua(
     zone_dungeons: dict[int, list[dict]],
     reward_item_names: dict[int, str],
     boss_drops: dict[int, dict[str, list[int]]],
-    boss_npcs: dict[int, dict[str, list[int]]],
-    boss_npc_names: dict[int, str],
     world_drops: list[tuple[int, str, list[int], str, int]],
     stamp: str,
     ref: str,
@@ -2063,19 +2061,6 @@ def render_data_lua(
         lines.append("  },")
     lines.append("},")
 
-    lines.append("bossNpc = {")
-    for inst_id, inst_tbl in sorted(boss_npcs.items()):
-        lines.append(f"  [{inst_id}] = {{")
-        for boss_name, nids in inst_tbl.items():
-            lines.append(f"    [{lua_str(boss_name)}] = {num_list(nids)},")
-        lines.append("  },")
-    lines.append("},")
-
-    lines.append("bossNpcName = {")
-    for nid, nm in sorted(boss_npc_names.items()):
-        lines.append(f"  [{nid}] = {lua_str(nm)},")
-    lines.append("},")
-
     lines.append("}")
     os.makedirs(os.path.dirname(out_lua), exist_ok=True)
     with open(out_lua, "w", encoding="utf-8", newline="\n") as handle:
@@ -2207,7 +2192,7 @@ def main(argv: list[str]) -> None:
             sys.path.insert(0, tools_dir)
         import boss_loot
 
-        boss_drops, boss_item_names, boss_npcs, boss_npc_names, boss_stats = boss_loot.build_boss_drops(
+        boss_drops, boss_item_names, boss_stats = boss_loot.build_boss_drops(
             qdb_root, wowaddons_dir, npcs, objs, items, item_drops, dict_to_list, BAD_NAME_RX
         )
         for iid, nm in boss_item_names.items():
@@ -2225,7 +2210,7 @@ def main(argv: list[str]) -> None:
         os.makedirs(out_dir, exist_ok=True)
         render_data_lua(
             pins, zone_levels, zone_gathering, zone_dungeons, reward_item_names,
-            boss_drops, boss_npcs, boss_npc_names, world_drops, stamp, args["Ref"], out_lua,
+            boss_drops, world_drops, stamp, args["Ref"], out_lua,
         )
         write_companion_meta(qdb_root, addon_dir, out_dir, ver_date)
 
@@ -2251,8 +2236,7 @@ def main(argv: list[str]) -> None:
             f"(wb={wd_stats.get('wd_wb', 0)}, we={wd_stats.get('wd_we', 0)}, ev={wd_stats.get('wd_ev', 0)}, "
             f"pet={wd_stats.get('wd_pet', 0)}, rec={wd_stats.get('wd_rec', 0)}, mat={wd_stats.get('wd_mat', 0)}), "
             f"{n0(boss_stats['boss_loot_bosses'])}/{n0(boss_stats['boss_loot_total'])} dungeon bosses across "
-            f"{n0(boss_stats['boss_loot_insts'])} instances with {n0(boss_stats['boss_loot_items'])} drops, "
-            f"{n0(boss_stats['boss_npc_bosses'])}/{n0(boss_stats['boss_loot_total'])} bosses with 3D model creature IDs).",
+            f"{n0(boss_stats['boss_loot_insts'])} instances with {n0(boss_stats['boss_loot_items'])} drops).",
             flush=True,
         )
         for idx, c in enumerate(CATEGORIES, start=1):

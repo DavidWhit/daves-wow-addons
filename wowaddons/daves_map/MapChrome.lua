@@ -755,9 +755,6 @@ ApplyWindowPosition = function(x, y)
 	local cx, cy = ClampWindowPosition(x, y, s)
 	if not IsAtWindowPosition(cx, cy, s) then
 		SetWorldMapPointSafe(cx / s, cy / s)
-		if WorldMapFrame:IsShown() and ns.SyncBossModelViewport then
-			ns.SyncBossModelViewport()
-		end
 	end
 	return cx, cy
 end
@@ -769,13 +766,11 @@ RestoreWindowPosition = function(allowHidden)
 	if WorldMapFrame.IsMaximized and WorldMapFrame:IsMaximized() then return end
 	local targetScale = TargetWindowScale()
 	local curScale = SafeNum(WorldMapFrame:GetScale()) or 1
-	local scaleChanged = false
 	if math.abs(curScale - targetScale) > 0.001 then
 		if CanMoveWorldMap() then
 			state.pendingScale = nil
 			if SetWorldMapScaleSafe(targetScale) then
 				curScale = targetScale
-				scaleChanged = true
 			end
 		else
 			state.pendingScale = targetScale
@@ -784,9 +779,6 @@ RestoreWindowPosition = function(allowHidden)
 	if curScale <= 0 then curScale = 1 end
 	local tx, ty = TargetWindowCoords(curScale)
 	ApplyWindowPosition(tx, ty)
-	if scaleChanged and WorldMapFrame:IsShown() and ns.SyncBossModelViewport then
-		ns.SyncBossModelViewport()
-	end
 	if WorldMapFrame:IsShown() then
 		SyncMapChromeStrata()
 	end
@@ -994,7 +986,6 @@ function ns.ApplyUnifiedScale(scale)
 			ApplyWindowPosition(tx, ty)
 		end
 	end
-	if WorldMapFrame:IsShown() and ns.SyncBossModelViewport then ns.SyncBossModelViewport() end
 end
 
 LayoutCloseButton = function()

@@ -234,14 +234,103 @@ local function Atlas(tex, name, turn, ownSize)
 	return true
 end
 
+function bossUI.SafeNum(v)
+	return (type(v) == "number" and not Safe.IsSecret(v)) and v or nil
+end
+
+function bossUI.SafeStr(v)
+	return (type(v) == "string" and not Safe.IsSecret(v) and v ~= "") and v or nil
+end
+
 function bossUI.NormName(s)
-	if type(s) ~= "string" then return "" end
+	if type(s) ~= "string" or Safe.IsSecret(s) then return "" end
 	return (s:lower():gsub("^the ", ""):gsub("[^%w]+", ""))
 end
 
 function bossUI.CacheKey(inst)
 	if not inst then return nil end
 	return tostring(inst[1] or 0) .. ":" .. bossUI.NormName(inst[2] or "")
+end
+
+function bossUI.EJInstanceForDungeon(instID, dungName)
+	if not EJ_GetInstanceInfo then
+		return nil
+	end
+	local id = bossUI.SafeNum(instID)
+	if id and id <= 0 then id = nil end
+	local nk = bossUI.NormName(dungName)
+	bossUI.ejInstCache = bossUI.ejInstCache or {}
+	local key = tostring(id or 0) .. ":" .. nk
+	local cached = bossUI.ejInstCache[key]
+	if cached ~= nil then return cached or nil end
+
+	local ejBusy = (EncounterJournal and Safe.Value(EncounterJournal:IsShown())) == true
+	local ejID
+	if id and C_EncounterJournal and C_EncounterJournal.GetInstanceForGameMap then
+		local ok, found = pcall(C_EncounterJournal.GetInstanceForGameMap, id)
+		ejID = ok and bossUI.SafeNum(found) or nil
+		if ejID == 0 then ejID = nil end
+	end
+	if not ejID and nk ~= "" then
+		if not bossUI.ejTierIndexed and not ejBusy and EJ_GetNumTiers and EJ_SelectTier and EJ_GetInstanceByIndex then
+			bossUI.ejByNormName = bossUI.ejByNormName or {}
+			local okT, numTiers = pcall(EJ_GetNumTiers)
+			numTiers = okT and bossUI.SafeNum(numTiers) or 0
+			if numTiers > 0 then
+				local okCur, curTier
+				if EJ_GetCurrentTier then
+					okCur, curTier = pcall(EJ_GetCurrentTier)
+				end
+				local origTier = okCur and bossUI.SafeNum(curTier) or nil
+				for t = 1, math.min(numTiers, 12) do
+					if pcall(EJ_SelectTier, t) then
+						for _, isRaid in ipairs({ false, true }) do
+							for idx = 1, 60 do
+								local okI, jID, jName = pcall(EJ_GetInstanceByIndex, idx, isRaid)
+								jID = okI and bossUI.SafeNum(jID) or nil
+								jName = okI and bossUI.SafeStr(jName) or nil
+								if not jID then break end
+								if jName then
+									local jnk = bossUI.NormName(jName)
+									if jnk ~= "" and not bossUI.ejByNormName[jnk] then
+										bossUI.ejByNormName[jnk] = jID
+									end
+								end
+							end
+						end
+					end
+				end
+				if origTier and origTier > 0 then pcall(EJ_SelectTier, origTier) end
+				bossUI.ejTierIndexed = true
+			end
+		end
+		if bossUI.ejByNormName then
+			ejID = bossUI.ejByNormName[nk]
+			if not ejID and nk == "stormwindstockade" then
+				ejID = bossUI.ejByNormName["stockade"] or bossUI.ejByNormName["stockades"]
+			elseif not ejID and nk == "sunkentemple" then
+				ejID = bossUI.ejByNormName["templeofatalhakkar"]
+			end
+		end
+	end
+	if not ejID then
+		if not ejBusy and (nk == "" or bossUI.ejTierIndexed) then
+			bossUI.ejInstCache[key] = false
+		end
+		return nil
+	end
+	local ok, name, _, _, _, _, _, dungeonAreaMapID = pcall(EJ_GetInstanceInfo, ejID)
+	if not ok or not bossUI.SafeStr(name) then
+		if not ejBusy then bossUI.ejInstCache[key] = false end
+		return nil
+	end
+	local rec = {
+		ejID = ejID,
+		name = name,
+		dungeonAreaMapID = bossUI.SafeNum(dungeonAreaMapID),
+	}
+	bossUI.ejInstCache[key] = rec
+	return rec
 end
 
 -- Live Blizzard Dungeon Journal floor maps (EJ_GetInstanceInfo -> dungeonAreaMapID -> C_Map.GetMapArtLayerTextures)
@@ -256,13 +345,11 @@ local function ClientJournalFloors(inst)
 	if key and bossUI.ejFloors[key] ~= nil then
 		return bossUI.ejFloors[key] or nil
 	end
-	local ejBusy = (EncounterJournal and EncounterJournal:IsShown()) == true
+	local ejBusy = (EncounterJournal and Safe.Value(EncounterJournal:IsShown())) == true
 	local uiMapID
-	if addonNs and addonNs.EJInstanceForDungeon then
-		local ej = addonNs.EJInstanceForDungeon(inst[1], inst[2])
-		if ej and ej.dungeonAreaMapID and ej.dungeonAreaMapID > 0 then
-			uiMapID = ej.dungeonAreaMapID
-		end
+	local ej = bossUI.EJInstanceForDungeon(inst[1], inst[2])
+	if ej and ej.dungeonAreaMapID and ej.dungeonAreaMapID > 0 then
+		uiMapID = ej.dungeonAreaMapID
 	end
 	if not uiMapID then
 		uiMapID = BaseMap(inst)
@@ -1232,9 +1319,6 @@ local function OpenView(inst, pin, quiet)
 	local floors, source = FloorsOf(inst)
 	if not floors or #floors == 0 then floors = BLANK end
 	if not view then BuildView() end
-	if view:IsShown() and view.inst and view.inst ~= inst and addonNs and addonNs.HideBossModelPreview then
-		addonNs.HideBossModelPreview()
-	end
 	portalCard = nil
 	view.inst, view.floors, view.source = inst, floors, source
 	local first = 1
@@ -1332,7 +1416,7 @@ local function Open(inst, pin, quiet)
 	if mod.db.entranceClick == "journal" and OpenJournal(inst) then return end
 	if MapsOn() then
 		-- (daves_map: prefer Dave's Map's dungeon view whenever live Dungeon Journal or OpenMap floor art
-		-- is available so boss portraits, 3D model preview, and the Dungeon tab toggle always work seamlessly.)
+		-- is available so boss pins, drop tables, and the Dungeon tab toggle always work seamlessly.)
 		local floors = FloorsOf(inst)
 		if floors and #floors > 0 and OpenView(inst, pin, quiet) then return end
 		local id = not PadView() and DungeonMap(inst)
@@ -2388,25 +2472,17 @@ function bossUI.OtherFloorsText(spots, curFloor)
 	return #list > 0 and table.concat(list, ", ") or nil
 end
 
-function bossUI.StylePin(pin, isRare, inst, name)
+function bossUI.StylePin(pin, isRare)
 	pin.icon:SetDesaturated(false)
 	pin.icon:SetTexCoord(0, 1, 0, 1)
-	local mode = "fallback"
-	if inst and name and pin.port and addonNs and addonNs.PaintBossPortrait then
-		mode = addonNs.PaintBossPortrait(pin.port, inst[1], inst[2], name, isRare, true, true)
-	end
-	pin.hasPortrait = (mode == "portrait" or mode == "icon")
-	if pin.port then pin.port:SetShown(pin.hasPortrait) end
-	pin.icon:SetShown(not pin.hasPortrait)
+	pin.icon:Show()
 	if isRare then
-		if not pin.hasPortrait then
-			if Atlas(pin.icon, "VignetteKillElite") or Atlas(pin.icon, "VignetteKill") then
-				pin.icon:SetVertexColor(0.86, 0.96, 1, 1)
-			else
-				pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
-				pin.icon:SetDesaturated(true)
-				pin.icon:SetVertexColor(0.58, 0.92, 1, 1)
-			end
+		if Atlas(pin.icon, "VignetteKillElite") or Atlas(pin.icon, "VignetteKill") then
+			pin.icon:SetVertexColor(0.86, 0.96, 1, 1)
+		else
+			pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+			pin.icon:SetDesaturated(true)
+			pin.icon:SetVertexColor(0.58, 0.92, 1, 1)
 		end
 		pin.hlRing:SetVertexColor(0.38, 0.88, 1, 0.92)
 		pin.rim:SetVertexColor(0.36, 0.84, 1, 0.95)
@@ -2415,13 +2491,11 @@ function bossUI.StylePin(pin, isRare, inst, name)
 		pin.tag:SetBackdropColor(0.03, 0.07, 0.11, 0.90)
 		pin.tag:SetBackdropBorderColor(0.36, 0.80, 0.98, 0.88)
 	else
-		if not pin.hasPortrait then
-			if Atlas(pin.icon, "DungeonSkull") then
-				pin.icon:SetVertexColor(1, 1, 1, 1)
-			else
-				pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
-				pin.icon:SetVertexColor(1, 0.92, 0.72, 1)
-			end
+		if Atlas(pin.icon, "DungeonSkull") then
+			pin.icon:SetVertexColor(1, 1, 1, 1)
+		else
+			pin.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+			pin.icon:SetVertexColor(1, 0.92, 0.72, 1)
 		end
 		pin.hlRing:SetVertexColor(1, 0.82, 0.22, 0.90)
 		pin.rim:SetVertexColor(0.88, 0.68, 0.22, 0.88)
@@ -2523,14 +2597,6 @@ local function MakePin(i)
 	pin.ring:SetSize(PIN_SIZE + 6, PIN_SIZE + 6)
 	pin.ring:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
 	pin.ring:SetVertexColor(0.04, 0.03, 0.02, 0.90)
-	pin.port = pin:CreateTexture(nil, "ARTWORK")
-	pin.port:SetPoint("CENTER")
-	pin.port:SetSize(PIN_SIZE + 3, PIN_SIZE + 3)
-	local pMask = pin:CreateMaskTexture()
-	pMask:SetTexture(addonNs and addonNs.BossPortraitMaskFile and addonNs.BossPortraitMaskFile() or "Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-	pMask:SetAllPoints(pin.port)
-	pin.port:AddMaskTexture(pMask)
-	pin.port:Hide()
 	pin.icon = pin:CreateTexture(nil, "ARTWORK")
 	pin.icon:SetPoint("CENTER")
 	pin.icon:SetSize(PIN_SIZE, PIN_SIZE)
@@ -2597,7 +2663,7 @@ PlacePins = function(pw, ph)
 						pin.isRare, pin.note = isRare, note
 						pin.spotIdx, pin.spotTotal, pin.otherFloors = sIdx, spotTotal, otherFloors
 						pin.px, pin.py = sp[2], sp[3]
-						bossUI.StylePin(pin, isRare, inst, name)
+						bossUI.StylePin(pin, isRare)
 						if isRare then
 							pin.num:SetText(spotTotal > 1 and ("R" .. sIdx) or "R")
 						elseif bNum then
@@ -2694,12 +2760,7 @@ function bossUI.RefreshHighlight()
 			local lit = active ~= nil and pin.name == active
 			pin.hlRing:SetShown(lit)
 			pin.tag:SetShown(not placing)
-			if pin.hasPortrait and pin.port then
-				local baseSz = PIN_SIZE + 3
-				pin.port:SetSize(lit and (baseSz + 5) or baseSz, lit and (baseSz + 5) or baseSz)
-			else
-				pin.icon:SetSize(lit and (PIN_SIZE + 5) or PIN_SIZE, lit and (PIN_SIZE + 5) or PIN_SIZE)
-			end
+			pin.icon:SetSize(lit and (PIN_SIZE + 5) or PIN_SIZE, lit and (PIN_SIZE + 5) or PIN_SIZE)
 			pin.ring:SetSize(lit and (PIN_SIZE + 11) or (PIN_SIZE + 6), lit and (PIN_SIZE + 11) or (PIN_SIZE + 6))
 			pin.rim:SetSize(lit and (PIN_SIZE + 15) or (PIN_SIZE + 10), lit and (PIN_SIZE + 15) or (PIN_SIZE + 10))
 			if pin.isRare then
@@ -3792,7 +3853,6 @@ function mod:SetupDungeons(worldMap)
 		hiddenAt, hiddenWith = GetTime(), view and view:IsShown() and { view.inst, view.fromU, view.fromV, view.floor } or nil
 		returnTo, shownMap, lastMap, portalCard = nil, nil, nil, nil
 		bossUI.hoverBoss, bossUI.focusBoss = nil, nil
-		if addonNs and addonNs.HideBossModelPreview then addonNs.HideBossModelPreview() end
 		if chooser then chooser:Hide() end
 		if view then
 			if view.sideTabs then view.sideTabs:Hide() end

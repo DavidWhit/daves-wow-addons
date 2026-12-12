@@ -74,29 +74,6 @@ QDB_ALIASES: dict[str, tuple[str, tuple[str, ...]]] = {
     "mechanical menagerie": ("npc", ("stx-04/bd", "stx-13/ll", "stx-25/nb", "stx-37/cn")),
 }
 
-# Explicit creature ID lists for chest/event/multi-boss encounters where loot comes from a chest
-# or where multiple iconic bosses share one encounter row (shown with switcher pills in 3D viewer).
-MODEL_NPC_OVERRIDES: dict[str, tuple[int, ...]] = {
-    "sneed": (643, 642),                                          # Sneed, Sneed's Shredder
-    "mechanical menagerie": (218242, 218243, 218244, 218245),     # STX-04/BD, STX-13/LL, STX-25/NB, STX-37/CN
-    "the lost dwarves": (6906, 6907, 6908),                       # Baelog, Eric "The Swift", Olaf
-    "high inquisitor whitemane": (3977, 3976),                    # High Inquisitor Whitemane, Scarlet Commander Mograine
-    "jammal'an and ogom": (5710, 5711),                           # Jammal'an the Prophet, Ogom the Wretched
-    "dreamscythe and weaver": (5721, 5720),                       # Dreamscythe, Weaver
-    "morphaz and hazzas": (5719, 5722),                           # Morphaz, Hazzas
-    "atal'ai defenders": (5712, 5713, 5714, 5715, 5716, 5717),    # Zolo, Gasher, Loro, Hukku, Zul'Lor, Mijan
-    "the vault": (9476,),                                         # Watchman Doomgrip
-    "the seven": (9039, 9034, 9035, 9036, 9037, 9038, 9040),      # Doom'rel + The Seven
-    "warder stilgiss": (9041, 9042),                              # Warder Stilgiss, Verek
-    "ring of law": (9027, 9028, 9029, 9030, 9031, 9032),          # Gorosh, Grizzle, Eviscerator, Ok'thor, Anub'shiah, Hedrum
-    "majordomo executus": (12018,),                               # Majordomo Executus (loot is Cache of the Firelord)
-    "edge of madness": (15082, 15083, 15084, 15085),              # Gri'lek, Hazza'rah, Renataki, Wushoolay
-    "silithid royalty": (15511, 15543, 15544),                    # Lord Kri, Princess Yauj, Vem
-    "twin emperors": (15276, 15275),                              # Emperor Vek'lor, Emperor Vek'nilash
-    "c'thun": (15727, 15589),                                     # C'Thun, Eye of C'Thun
-    "the four horsemen": (16064, 16065, 16063, 16062),            # Thane Korth'azz, Lady Blaumeux, Sir Zeliek, Highlord Mograine
-}
-
 SKIP_ATLAS_SECTIONS = {
     "trash mobs", "trash", "shared boss loot", "quests", "books", "class books",
     "tribute", "dungeon set 1", "dungeon set 2", "tier 1", "tier 2", "tier 2.5",
@@ -405,70 +382,16 @@ def build_boss_drops(
             out.append((iid, pct))
         return out
 
-    def _rank_npc_candidates(cands: list[int], is_forever: bool) -> list[int]:
-        """Rank duplicate-name QuestieDB NPCs so the true boss creature comes first."""
-        def key(nid: int):
-            row = npcs.get(nid)
-            if not isinstance(row, dict):
-                return (3, 1, 1, 0, nid)
-            rank = row.get(6) if isinstance(row.get(6), int) else 0
-            lvl = row.get(4) if isinstance(row.get(4), int) else 0
-            has_drops = 0 if nid in npc_items else 1
-            # Rank: 3=Boss, 2=RareElite, 1=Elite, 4=Rare, 0=Normal
-            rank_pri = 0 if rank == 3 else (1 if rank in (1, 2, 4) else 2)
-            lvl_bad = 0 if lvl >= 10 else 1
-            id_ord = -nid if is_forever else nid
-            return (lvl_bad, rank_pri, has_drops, -lvl, id_ord)
-        return sorted(dict.fromkeys(cands), key=key)
-
-    def resolve_boss_npcs(inst_id: int, boss_name: str, atlas_nids: list[int]) -> list[int]:
-        low = boss_name.lower()
-        is_forever = inst_id >= 2000
-        if low in MODEL_NPC_OVERRIDES:
-            return list(MODEL_NPC_OVERRIDES[low])
-        out: list[int] = []
-        # 1. Explicit QDB_ALIASES NPC names (preserves multi-boss encounters cleanly)
-        if low in QDB_ALIASES:
-            kind, names_lst = QDB_ALIASES[low]
-            if kind in ("npc", "both"):
-                for nm in names_lst:
-                    cands = npc_by_name.get(nm) or npc_by_norm.get(_norm(nm)) or []
-                    ranked = _rank_npc_candidates(cands, is_forever)
-                    if ranked:
-                        out.append(ranked[0])
-        # 2. AtlasLootClassic verified creature IDs (filter out non-NPC / object IDs)
-        if not out and atlas_nids and not is_forever:
-            for nid in atlas_nids:
-                if nid in npcs and nid not in out:
-                    out.append(nid)
-            if not out:
-                # Keep positive AtlasLoot IDs if QuestieDB omitted a classic boss ID
-                for nid in atlas_nids:
-                    if nid > 0 and nid not in out:
-                        out.append(nid)
-        # 3. Direct QuestieDB NPC name lookup (exact, then normalized)
-        if not out:
-            cands = npc_by_name.get(low) or npc_by_norm.get(_norm(boss_name)) or []
-            ranked = _rank_npc_candidates(cands, is_forever)
-            if ranked:
-                out.append(ranked[0])
-        return out[:7]
-
     boss_drops: dict[int, dict[str, list[int]]] = {}
     boss_item_names: dict[int, str] = {}
-    boss_npcs: dict[int, dict[str, list[int]]] = {}
-    boss_npc_names: dict[int, str] = {}
-    unmatched_npc_bosses: list[tuple[int, str]] = []
     total_bosses = 0
     matched_bosses = 0
-    matched_npcs = 0
     total_items = 0
 
     for inst_id, names in sorted(bosses_by_inst.items()):
         al_list = atlas_by_inst.get(inst_id, [])
         al_by_norm = {_norm(b): (b, nids, its) for b, nids, its in al_list}
         inst_out: dict[str, list[int]] = {}
-        inst_npc_out: dict[str, list[int]] = {}
         for boss_name in names:
             total_bosses += 1
             low = boss_name.lower()
@@ -522,21 +445,6 @@ def build_boss_drops(
                         seen_iids.add(iid)
                         merged.append((iid, pct))
 
-            npc_ids = resolve_boss_npcs(inst_id, boss_name, matched_nids)
-            if npc_ids:
-                inst_npc_out[boss_name] = npc_ids
-                matched_npcs += 1
-                for nid in npc_ids:
-                    if nid not in boss_npc_names:
-                        nrow = npcs.get(nid)
-                        nname = nrow.get(1) if isinstance(nrow, dict) else None
-                        if isinstance(nname, str) and nname.strip():
-                            boss_npc_names[nid] = nname.strip()
-                        else:
-                            boss_npc_names[nid] = boss_name
-            else:
-                unmatched_npc_bosses.append((inst_id, boss_name))
-
             if merged:
                 flat: list[int] = []
                 for iid, pct in merged[:28]:
@@ -555,25 +463,14 @@ def build_boss_drops(
 
         if inst_out:
             boss_drops[inst_id] = inst_out
-        if inst_npc_out:
-            boss_npcs[inst_id] = inst_npc_out
-
-    if unmatched_npc_bosses:
-        print(
-            f"Unmatched boss NPC IDs ({len(unmatched_npc_bosses)}): "
-            + ", ".join(f"[{iid}] {nm}" for iid, nm in unmatched_npc_bosses[:25]),
-            flush=True,
-        )
 
     stats = {
         "boss_loot_insts": len(boss_drops),
         "boss_loot_bosses": matched_bosses,
         "boss_loot_total": total_bosses,
         "boss_loot_items": total_items,
-        "boss_npc_insts": len(boss_npcs),
-        "boss_npc_bosses": matched_npcs,
     }
-    return boss_drops, boss_item_names, boss_npcs, boss_npc_names, stats
+    return boss_drops, boss_item_names, stats
 
 
 # ---------------------------------------------------------------------------

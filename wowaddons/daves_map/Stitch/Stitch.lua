@@ -56,7 +56,6 @@ local WORLD = 947
 S.WORLD = WORLD
 S.PLAYER_ATLAS = "UI-WorldMapArrow"   -- your arrow: Blizzard's map arrow's art (its GroupMembersPin's)
 
-local CONT_FADE = { 1.3, 2.2 }  -- zoom where each layer starts / finishes fading in
 local CONT_IN, WORLD_OUT = { 1.3, 1.7 }, { 1.7, 2.2 }   -- (the continents come in fully, then the world art's land under them goes)
 local LABELS_OUT = { 3, 4 }     -- the continents' names go as the zones (with their own names) come in
 local SEA_LABELS_OUT = { 3.5, 5 } -- ... and the seas' a little after (nothing comes in over them)
@@ -644,10 +643,36 @@ local function Piece(mapID, key, unexplored)
 end
 -- a zone's pieces as the map has them: key -> { key, unexplored }, or nil before its overlays are placed
 function S.Pieces(mapID) return pieces[mapID] end
+-- a piece the game doesn't list as explored is, all the same, when this character has explored its place in the
+-- zone's "Explore" achievement (ns.MapRevealCriteria from OpenMap v0.8.17+).
+function S.Achieved(mapID, key, memo)
+	local list = ns.MapRevealCriteria and ns.MapRevealCriteria[C_Map.GetMapArtID(mapID) or 0]
+	local c = list and list[key]
+	if not c or not GetAchievementInfo then return false end
+	memo = memo or {}
+	local whose = memo[c[1]]
+	if whose == nil then
+		local ok, _, _, _, completed, _, _, _, _, _, _, _, _, mine = pcall(GetAchievementInfo, c[1])
+		if not ok or issecretvalue(completed) or issecretvalue(mine) then
+			whose = "other"
+		elseif not completed then
+			whose = "some"
+		elseif mine ~= false then
+			whose = "mine"
+		else
+			whose = "other"
+		end
+		memo[c[1]] = whose
+	end
+	if whose ~= "some" then return whose == "mine" end
+	if not GetAchievementCriteriaInfoByID then return false end
+	local ok, _, _, done = pcall(GetAchievementCriteriaInfoByID, c[1], c[2])
+	return ok and not issecretvalue(done) and done == true
+end
 ForEachPiece = function(mapID, fn)
 	local explored = C_MapExplorationInfo.GetExploredMapTextures(mapID) or {}
 	local reveal = ns.MapReveal and ns.MapReveal[C_Map.GetMapArtID(mapID) or 0]
-	local seen = {}
+	local seen, memo = {}, {}
 	for _, info in ipairs(explored) do
 		local key = info.textureWidth .. ":" .. info.textureHeight .. ":" .. info.offsetX .. ":" .. info.offsetY
 		seen[key] = true
@@ -658,7 +683,7 @@ ForEachPiece = function(mapID, fn)
 	for key, ids in pairs(reveal or {}) do
 		if not seen[key] then
 			local w, h, x, y = strsplit(":", key)
-			fn({ strsplit(",", ids) }, tonumber(x), tonumber(y), tonumber(w), tonumber(h), 0, Piece(mapID, key, true))
+			fn({ strsplit(",", ids) }, tonumber(x), tonumber(y), tonumber(w), tonumber(h), 0, Piece(mapID, key, not S.Achieved(mapID, key, memo)))
 		end
 	end
 end
@@ -3463,9 +3488,9 @@ function S.BakedMissing() return Baked.missing or 0, Baked.path end
 
 function Baked.Cull()
 	local f, box = Baked.frame, cullBox
-	if not f or not f:IsShown() then return end
+	if not f or not f:IsShown() or not box then return end
 	for _, t in ipairs(Baked.tiles) do
-		local near = not box or (t.u1 > box[1] and t.u0 < box[3] and t.v1 > box[2] and t.v0 < box[4])
+		local near = t.u1 > box[1] and t.u0 < box[3] and t.v1 > box[2] and t.v0 < box[4]
 		if near and not t.tex then
 			t.tex = f:CreateTexture(nil, "ARTWORK")
 			local ok = t.tex:SetTexture(Baked.path .. t.name, nil, nil, "TRILINEAR")
@@ -3709,14 +3734,14 @@ end
 
 -- the player explored somewhere: its pieces stop being unexplored (MAP_EXPLORATION_UPDATED)
 function S.RefreshExplored()
-	local changed = false
+	local changed, memo = false, {}
 	for mapID, list in pairs(pieces) do
 		local now = {}
 		for _, info in ipairs(C_MapExplorationInfo.GetExploredMapTextures(mapID) or {}) do
 			now[info.textureWidth .. ":" .. info.textureHeight .. ":" .. info.offsetX .. ":" .. info.offsetY] = true
 		end
 		for key, piece in pairs(list) do
-			local un = not now[key]
+			local un = not now[key] and not S.Achieved(mapID, key, memo)
 			if piece.unexplored ~= un then piece.unexplored, changed = un, true end
 		end
 	end

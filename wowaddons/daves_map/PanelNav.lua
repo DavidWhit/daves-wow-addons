@@ -31,9 +31,6 @@ local ui = {
 	scrollByKey = {},
 	expandedChains = {},   -- [starterPin] = true | false (nil = auto-expand when player is currently on a step)
 	expandedBossLoot = {}, -- ["instID:bossName"] = true | false (nil = expanded by default)
-	openBossModelKey = nil, -- ["instID:bossName"] | nil (inline 3D boss model toggle; off by default)
-	openBossModelInScope = false,
-	revealBossModelKey = nil,
 	scrollPx = 0,
 	totalH = 0,
 	lastKey = nil,
@@ -303,34 +300,6 @@ function ns.ToggleBossLootExpanded(bossKey, currentlyExpanded)
 	local nextVal = not (currentlyExpanded == true)
 	ui.expandedBossLoot[bossKey] = nextVal
 	return nextVal
-end
-
-function ns.IsBossModelOpen(bossKey)
-	return bossKey ~= nil and ui.openBossModelKey == bossKey
-end
-
-function ns.ToggleBossModel(bossKey)
-	if not bossKey then return false end
-	if ui.openBossModelKey == bossKey then
-		ui.openBossModelKey = nil
-		ui.openBossModelInScope = false
-		ui.revealBossModelKey = nil
-		if ns.DetachBossModel then ns.DetachBossModel(false) end
-		return false
-	end
-	ui.openBossModelKey = bossKey
-	ui.openBossModelInScope = true
-	ui.revealBossModelKey = bossKey
-	return true
-end
-
-function ns.CloseBossModel()
-	local had = ui.openBossModelKey ~= nil
-	ui.openBossModelKey = nil
-	ui.openBossModelInScope = false
-	ui.revealBossModelKey = nil
-	if ns.DetachBossModel then ns.DetachBossModel(false) end
-	return had
 end
 
 ---------------------------------------------------------------------------
@@ -884,7 +853,6 @@ function ns.GoBack()
 	end
 	if not top then return false end
 	local entry = table.remove(ui.history)
-	if ns.CloseBossModel then ns.CloseBossModel() end
 	ui.restoring = true
 	ns.db.panelTab = entry.tab or "layers"
 	local wantRef = (ns.db.panelTab == "zone" or ns.db.panelTab == "dungeon") and ns.db.panelTab or nil
@@ -1255,7 +1223,6 @@ function ns.ClearRefContext()
 	ui.zoneSelectLock = nil
 	ui.dungeonZoneLock = nil
 	ui.dungeonActiveLock = nil
-	if ns.CloseBossModel then ns.CloseBossModel() end
 	if ns.PinRefZone then ns.PinRefZone(nil) end
 end
 
@@ -1270,7 +1237,6 @@ end
 function ns.ClearDungeonContext()
 	ui.dungeonZoneLock = nil
 	ui.dungeonActiveLock = nil
-	if ns.CloseBossModel then ns.CloseBossModel() end
 	if (not ns.RefLayerMode or ns.RefLayerMode() ~= "zone") and ns.PinRefZone then
 		ns.PinRefZone(nil)
 	end
@@ -1330,7 +1296,6 @@ function ns.SelectZone(target)
 	if HasSearchText() then SetSearchQuiet("") end
 	ui.detailQuestID = nil
 	ui.detailPin = nil
-	if ns.CloseBossModel then ns.CloseBossModel() end
 	CloseDungeonViewKeepingPref()
 	ns.db.panelTab = "zone"
 	ns.SetFocusedPin(nil, true)
@@ -1500,7 +1465,6 @@ function ns.SelectDungeon(key)
 	if HasSearchText() then SetSearchQuiet("") end
 	ui.detailQuestID = nil
 	ui.detailPin = nil
-	if ns.CloseBossModel then ns.CloseBossModel() end
 	CloseDungeonViewKeepingPref()
 	ns.db.panelTab = "dungeon"
 	ns.SetFocusedPin(nil, true)

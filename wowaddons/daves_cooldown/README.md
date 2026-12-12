@@ -57,7 +57,7 @@ All layout and bar settings live in Edit Mode; `/cooldown` (alias `/davescooldow
 | `daves_cooldown.toc` | Interface `16001`, SavedVariables `daves_cooldownDB`, bottom-up module load order |
 | `Core.lua` | Namespace constants, direction & ready-position specs, SavedVariables defaults & `trackStyle` migration, `GetCharKey()`, event hub, `PLAYER_LOGIN` version print, `/cooldown` helper |
 | `EditModeDialog.lua` | Unmodified kit shared Edit Mode dialog, selection chrome, and magnetic snapping |
-| `Tracker.lua` | Single owner of action bar / spellbook / trinket sources, per-character watched Ready Skills list, candidate catalog, readable + secret cooldown state, and secret expiry polling |
+| `Tracker.lua` | Single owner of action bar / spellbook / trinket sources, spell-rank & cross-source cooldown deduplication, per-character watched Ready Skills list, candidate catalog, readable + secret cooldown state, and secret expiry polling |
 | `ReadyTray.lua` | Docked Ready Skills icon bar (`Left` / `Top` / `Right` / `Bottom` of the cooldown bar) with time-scale label clearance and Edit Mode preview |
 | `ReadyPicker.lua` | Translucent HUD Edit Mode styled per-character Ready Skills picker (drag-and-drop drop zone, watched strip, filter box, scrollable 8x4 skill grid with `MinimalScrollBar`) |
 | `Timeline.lua` | Main frame, smooth auto-hiding track/scale, direct sub-pixel damped positioning + secret-safe `StatusBar`/`Curve` fallback, overlap shrink-and-stack solver, icon pool, and Edit Mode live preview |

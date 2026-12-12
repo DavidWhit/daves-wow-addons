@@ -21,11 +21,13 @@ local COL_DROP_TYPE_W = 128
 local COL_GAP = 6
 local COL_STR_GAP = 8
 local CHAIN_BTN_W = 42
-local MODEL_BTN_W = 44
 local BOSS_TBL_LEFT = 12
 
 local HAS_LOCK_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("Padlock")) ~= nil
 local HAS_TURNIN_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("QuestTurnin")) ~= nil
+local HAS_RARE_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("VignetteKillElite")) ~= nil
+local HAS_RARE_ALT_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("VignetteKill")) ~= nil
+local HAS_BOSS_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("DungeonSkull")) ~= nil
 local hoverBossRow, hoverBossName
 
 local DUNG_STATUS_STYLE = {
@@ -156,15 +158,8 @@ local function ResetRow(row)
 	row.rewardBg:Hide()
 	row.bossRing:Hide()
 	row.bossRing:ClearAllPoints()
-	row.bossPortBg:Hide()
-	row.bossPortBg:ClearAllPoints()
-	row.bossPort:Hide()
-	row.bossPort:ClearAllPoints()
-	row.bossPort:SetSize(21, 21)
-	row.bossPort:SetTexCoord(0, 1, 0, 1)
-	row.bossPort:SetVertexColor(1, 1, 1)
-	row.bossPort:SetDesaturated(false)
-	row.bossPort:SetAlpha(1)
+	row.bossIconBg:Hide()
+	row.bossIconBg:ClearAllPoints()
 	row.tick:SetShown(false)
 	row.icon:Hide()
 	row.icon:ClearAllPoints()
@@ -199,9 +194,6 @@ local function ResetRow(row)
 	row.chainBtn:ClearAllPoints()
 	row.chainBtn:SetWidth(CHAIN_BTN_W)
 	row.chainBtn.lbl:SetText("")
-	row.modelBtn:Hide()
-	row.modelBtn:ClearAllPoints()
-	row.modelBtn.lbl:SetText("")
 	row.groupBadge.questID = nil
 	row.groupBadge:Hide()
 	row.groupBadge:ClearAllPoints()
@@ -454,34 +446,39 @@ local function RenderRow(row, item, yTop)
 		if item.isRare then
 			row.num:SetText("|cff7fd4ffR|r")
 			row.bossRing:SetVertexColor(0.36, 0.84, 1, 0.94)
-			row.bossPortBg:SetVertexColor(0.03, 0.08, 0.13, 0.94)
+			row.bossIconBg:SetVertexColor(0.03, 0.08, 0.13, 0.94)
+			if HAS_RARE_ATLAS then
+				row.icon:SetAtlas("VignetteKillElite")
+				row.icon:SetVertexColor(0.86, 0.96, 1, 1)
+			elseif HAS_RARE_ALT_ATLAS then
+				row.icon:SetAtlas("VignetteKill")
+				row.icon:SetVertexColor(0.86, 0.96, 1, 1)
+			else
+				row.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+				row.icon:SetDesaturated(true)
+				row.icon:SetVertexColor(0.58, 0.92, 1, 1)
+			end
 		else
 			row.num:SetText(("|cffffd100%d.|r"):format(item.bossNum or item.num or 1))
 			row.bossRing:SetVertexColor(0.88, 0.68, 0.22, 0.90)
-			row.bossPortBg:SetVertexColor(0.04, 0.03, 0.02, 0.94)
+			row.bossIconBg:SetVertexColor(0.04, 0.03, 0.02, 0.94)
+			if HAS_BOSS_ATLAS then
+				row.icon:SetAtlas("DungeonSkull")
+				row.icon:SetVertexColor(1, 1, 1, 1)
+			else
+				row.icon:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+				row.icon:SetVertexColor(1, 0.92, 0.72, 1)
+			end
 		end
 		row.bossRing:SetSize(24, 24)
 		row.bossRing:SetPoint("LEFT", row, "LEFT", 27, -1)
 		row.bossRing:Show()
-		row.bossPortBg:SetSize(20, 20)
-		row.bossPortBg:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
-		row.bossPortBg:Show()
-		local portMode = "fallback"
-		if ns.PaintBossPortrait then
-			portMode = ns.PaintBossPortrait(row.bossPort, item.instID, item.dungeonName, item.title, item.isRare, true, true)
-		end
-		if portMode == "portrait" or portMode == "icon" then
-			row.bossPort:SetSize(21, 21)
-			row.bossPort:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
-			row.bossPort:Show()
-		else
-			if ns.PaintBossFallbackIcon then
-				ns.PaintBossFallbackIcon(row.icon, item.isRare)
-			end
-			row.icon:SetSize(16, 16)
-			row.icon:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
-			row.icon:Show()
-		end
+		row.bossIconBg:SetSize(20, 20)
+		row.bossIconBg:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
+		row.bossIconBg:Show()
+		row.icon:SetSize(16, 16)
+		row.icon:SetPoint("CENTER", row.bossRing, "CENTER", 0, 0)
+		row.icon:Show()
 		local rightPad = ROW_PAD
 		if item.dropCount and item.dropCount > 0 then
 			local cb = row.chainBtn
@@ -503,17 +500,6 @@ local function RenderRow(row, item, yTop)
 			cb:Show()
 			rightPad = ROW_PAD + pillW + 6
 		end
-		local mb = row.modelBtn
-		mb:SetPoint("RIGHT", row, "RIGHT", -rightPad, -1)
-		if item.modelOpen then
-			mb.frame:SetVertexColor(1, 0.96, 0.80, 1)
-			mb.lbl:SetText("|cffffd200Model|r")
-		else
-			mb.frame:SetVertexColor(0.76, 0.72, 0.62, 0.82)
-			mb.lbl:SetText("|cffb8b09cModel|r")
-		end
-		mb:Show()
-		rightPad = rightPad + MODEL_BTN_W + 6
 		row.label:ClearAllPoints()
 		row.count:ClearAllPoints()
 		row.count:SetPoint("RIGHT", row, "RIGHT", -rightPad, -1)
@@ -538,11 +524,6 @@ local function RenderRow(row, item, yTop)
 		else
 			row.count:SetText("")
 		end
-		return
-	end
-
-	if item.kind == "boss_model" then
-		if row.hl then row.hl:Hide() end
 		return
 	end
 
@@ -1193,15 +1174,9 @@ local function FirstVisibleIndex(items, scrollY)
 end
 
 local function Render()
-	if not ui.list or (ui.detailsPane and ui.detailsPane:IsShown()) then
-		if ns.DetachBossModel then ns.DetachBossModel(true) end
-		return
-	end
+	if not ui.list or (ui.detailsPane and ui.detailsPane:IsShown()) then return end
 	local listH = ui.list:GetHeight()
-	if not listH or listH <= 0 then
-		if ns.DetachBossModel then ns.DetachBossModel(true) end
-		return
-	end
+	if not listH or listH <= 0 then return end
 	local items = ui.items
 	local totalH = ui.totalH or 0
 	local maxScroll = math.max(0, totalH - listH)
@@ -1209,22 +1184,12 @@ local function Render()
 	if ui.revealItemIdx then
 		local target = items[ui.revealItemIdx]
 		local pinTop = target and target.kind == "boss"
-		local isBossModel = target and target.kind == "boss_model"
 		ui.revealItemIdx = nil
 		ui.revealPin = nil
 		ui.revealBoss = nil
-		ui.revealBossModelKey = nil
 		if target then
 			if pinTop then
 				ui.scrollPx = math.min(maxScroll, math.max(0, target.top - 8))
-			elseif isBossModel then
-				local hdrTop = math.max(0, target.top - 32)
-				if (target.top + target.h) > (ui.scrollPx + listH - 4) then
-					ui.scrollPx = math.min(maxScroll, math.max(0, target.top + target.h - listH + 8))
-				end
-				if hdrTop < ui.scrollPx then
-					ui.scrollPx = math.min(maxScroll, hdrTop)
-				end
 			elseif target.top < (ui.scrollPx + 24) then
 				ui.scrollPx = math.max(0, target.top - 28)
 			elseif (target.top + target.h) > (ui.scrollPx + listH - 24) then
@@ -1238,32 +1203,21 @@ local function Render()
 	local tipOwner = GameTooltip:IsShown() and GameTooltip:GetOwner() or nil
 	local first = FirstVisibleIndex(items, ui.scrollPx)
 	local r = 0
-	local modelRow, modelItem, modelYTop = nil, nil, nil
 	for idx = first, #items do
 		local it = items[idx]
 		if it.top >= ui.scrollPx + listH then break end
 		r = r + 1
 		local row = ui.rows[r] or MakeRow(r)
-		local yTop = it.top - ui.scrollPx
-		RenderRow(row, it, yTop)
-		if it.kind == "boss_model" then
-			modelRow, modelItem, modelYTop = row, it, yTop
-		end
+		RenderRow(row, it, it.top - ui.scrollPx)
 	end
 	for k = r + 1, #ui.rows do
 		local row = ui.rows[k]
-		if tipOwner and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn or tipOwner == row.modelBtn) then
+		if tipOwner and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
 			GameTooltip:Hide()
 			tipOwner = nil
 		end
 		row:Hide()
 		row.item = nil
-	end
-	local listVisible = ui.list:IsVisible() == true
-	if listVisible and modelRow and modelItem and ns.IsBossModelOpen and ns.IsBossModelOpen(modelItem.modelKey) and ns.AttachBossModelToRow then
-		ns.AttachBossModelToRow(modelRow, modelItem, listH, modelYTop)
-	elseif ns.DetachBossModel then
-		ns.DetachBossModel(ui.openBossModelKey ~= nil)
 	end
 	if hoverBossRow then
 		local it = hoverBossRow:IsShown() and hoverBossRow.item or nil
@@ -1284,7 +1238,7 @@ local function Render()
 	if tipOwner then
 		for k = 1, r do
 			local row = ui.rows[k]
-			if row and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn or tipOwner == row.modelBtn) then
+			if row and (tipOwner == row or tipOwner == row.header or tipOwner == row.groupBadge or tipOwner == row.statusBadge or tipOwner == row.starterBtn or tipOwner == row.trackBtn or tipOwner == row.chainBtn) then
 				GameTooltip:Hide()
 				local over = tipOwner:IsShown() and tipOwner:IsMouseOver()
 				if not issecretvalue(over) and over and row.item then
@@ -1643,7 +1597,7 @@ local function OnRowClick(row, button)
 	end
 	local D, db = ns.DATA, ns.db
 	local item = row.item
-	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" or item.kind == "bcols" or item.kind == "boss_model" then return end
+	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" or item.kind == "bcols" then return end
 
 	if item.kind == "head" then
 		if item.action == "toggle_all_layers" then
@@ -1920,16 +1874,9 @@ MakeRow = function(r)
 	row.bossRing = row:CreateTexture(nil, "BACKGROUND", nil, 1)
 	row.bossRing:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
 	row.bossRing:Hide()
-	row.bossPortBg = row:CreateTexture(nil, "BACKGROUND", nil, 2)
-	row.bossPortBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
-	row.bossPortBg:Hide()
-	row.bossPort = row:CreateTexture(nil, "ARTWORK")
-	row.bossPort:SetSize(21, 21)
-	local bpMask = row:CreateMaskTexture()
-	bpMask:SetTexture(ns.BossPortraitMaskFile and ns.BossPortraitMaskFile() or "Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-	bpMask:SetAllPoints(row.bossPort)
-	row.bossPort:AddMaskTexture(bpMask)
-	row.bossPort:Hide()
+	row.bossIconBg = row:CreateTexture(nil, "BACKGROUND", nil, 2)
+	row.bossIconBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+	row.bossIconBg:Hide()
 	row.icon = row:CreateTexture(nil, "ARTWORK")
 	row.icon:SetSize(15, 15)
 	row.num = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -2017,42 +1964,6 @@ MakeRow = function(r)
 	end)
 	cBtn:Hide()
 	row.chainBtn = cBtn
-
-	-- Dedicated 3-sliced brass pill inline 3D boss model toggle button (off by default)
-	local mBtn = CreateFrame("Button", nil, row)
-	mBtn:SetSize(MODEL_BTN_W, 21)
-	mBtn:SetFrameLevel(row:GetFrameLevel() + 2)
-	mBtn:RegisterForClicks("LeftButtonUp", "Button4Up")
-	mBtn.frame = ns.AddBrassPillSlices(mBtn, "BACKGROUND", 11)
-	ns.AddBrassPillSlices(mBtn, "HIGHLIGHT", 11, "ADD", 0.35)
-	mBtn.lbl = mBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	mBtn.lbl:SetPoint("CENTER", 0, 0)
-	mBtn.lbl:SetJustifyH("CENTER")
-	mBtn.lbl:SetWordWrap(false)
-	mBtn:SetScript("OnClick", function(_, button)
-		if button == "Button4" then ns.GoBack(); return end
-		local item = row.item
-		if not (item and item.kind == "boss" and item.modelKey and ns.ToggleBossModel) then return end
-		local nowOpen = ns.ToggleBossModel(item.modelKey)
-		Sound(nowOpen and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
-		ns.OnLayerChanged()
-	end)
-	mBtn:SetScript("OnEnter", function(self)
-		local item = row.item
-		if not (item and item.kind == "boss") then return end
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:AddLine(item.modelOpen and "Hide 3D Boss Model" or "Show 3D Boss Model", 1, 0.82, 0.2)
-		GameTooltip:AddLine(item.modelOpen and "Click to hide this boss's inline 3D model." or "Click to display this boss's interactive 3D model inside the list.", 0.9, 0.9, 0.9, true)
-		GameTooltip:Show()
-	end)
-	mBtn:SetScript("OnLeave", function(self)
-		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
-	end)
-	mBtn:SetScript("OnHide", function(self)
-		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
-	end)
-	mBtn:Hide()
-	row.modelBtn = mBtn
 
 	local gBadge = ns.CreateGroupCountPill(row, 21, 10, "GameFontHighlightSmall", "ANCHOR_RIGHT", true)
 	gBadge:SetFrameLevel(row:GetFrameLevel() + 2)
@@ -2319,7 +2230,6 @@ MakeRow = function(r)
 			if item.dropCount and item.dropCount > 0 then
 				GameTooltip:AddLine(("Drop table: %d %s (click +/- pill to %s)"):format(item.dropCount, item.dropCount == 1 and "item" or "items", item.lootExpanded and "collapse" or "expand"), .75, .92, .65)
 			end
-			GameTooltip:AddLine(item.modelOpen and "3D model: shown in list (click Model pill to hide)" or "3D model: click Model pill to show in list", .82, .80, .68)
 			if item.floorNum then
 				if item.numFloors and item.numFloors > 1 then
 					GameTooltip:AddLine(("Floor %d - Click: show on dungeon map"):format(item.floorNum), .5, .85, 1)

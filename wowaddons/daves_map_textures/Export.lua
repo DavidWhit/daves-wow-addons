@@ -2,6 +2,6 @@
 local ADDON, ns = ...
 ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "dev"
 ns.texturesAddon = ADDON
-ns.openMapVersion = "v0.8.15"
-ns.built = "2026-12-02 03:48 UTC"
+ns.openMapVersion = "v0.8.18"
+ns.built = "2026-12-12 11:16 UTC"
 DAVES_MAP_TEXTURES = ns

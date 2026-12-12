@@ -20,15 +20,29 @@ local FALLBACK_PREVIEW_ICONS = {
 }
 
 local state = {
-	trackedSpells = {},      -- [spellID] = icon
+	trackedSpells = {},      -- [canonicalSpellID] = icon
+	trackedSpellList = {},   -- sorted canonical spellIDs for deterministic scan order
 	trackedItems = {},       -- [itemID] = icon
+	trackedItemList = {},    -- sorted itemIDs for deterministic scan order
 	trackedActions = {},     -- [slot] = icon (macro fallback when not resolved to spell/item)
+	trackedActionList = {},  -- sorted action slots for deterministic scan order
+	spellBySig = {},         -- [name .. "\0" .. icon] = canonicalSpellID
+	spellCanonical = {},     -- [anySpellID] = canonicalSpellID (maps lower ranks & base IDs)
 	active = {},             -- [key] = entry
+	activeAlias = {},        -- [suppressedKey] = winningActiveKey (for Ready Skills lookup)
+	dedupBuf = {},           -- scratch buffer for DeduplicateActive
+	keptBuf = {},            -- scratch buffer for DeduplicateActive
 	previewIcons = {},       -- up to 6 real standard WoW skill icons for Edit Mode preview
 	dirtySources = true,
 	sourceScanPending = false,
 	lastSecretPoll = 0,
 	inited = false,
+}
+
+local KIND_PRIORITY = {
+	spell = 1,
+	item = 2,
+	action = 3,
 }
 
 ---------------------------------------------------------------------------
@@ -55,6 +69,67 @@ local function ResolveSpellID(spellID)
 	local resolved = (C_Spell.GetOverrideSpell and C_Spell.GetOverrideSpell(spellID)) or spellID
 	if not resolved or resolved <= 0 then return spellID end
 	return resolved
+end
+
+-- Signature uniting multiple ranks/variants of the same spell (same base name + icon).
+local function GetSpellSignature(spellID, icon)
+	if not (C_Spell.GetSpellName and icon) then return nil end
+	local name = C_Spell.GetSpellName(spellID)
+	if not name or issecretvalue(name) or name == "" then return nil end
+	return name .. "\0" .. tostring(icon)
+end
+
+-- Rank preference when two spellIDs share the same (name, icon):
+-- confirmed highest-rank spellbook spell (2) > non-spellbook / rune spell (1) > low-rank spellbook spell (0);
+-- then higher numeric rank subtext; then higher spellID.
+local function GetSpellRankScore(spellID)
+	local rankTier = 1
+	if C_SpellBook and C_SpellBook.FindSpellBookSlotForSpell and C_SpellBook.IsSpellBookItemLowRank then
+		local slot, bank = C_SpellBook.FindSpellBookSlotForSpell(spellID, false, false, false, false)
+		if slot and bank == Enum.SpellBookSpellBank.Player then
+			rankTier = C_SpellBook.IsSpellBookItemLowRank(slot, bank) and 0 or 2
+		end
+	end
+	local rankNum = 0
+	if C_Spell.GetSpellSubtext then
+		local sub = C_Spell.GetSpellSubtext(spellID)
+		if sub and not issecretvalue(sub) and sub ~= "" then
+			rankNum = tonumber(sub:match("(%d+)")) or 0
+		end
+	end
+	return rankTier * 1000000 + rankNum * 1000, spellID
+end
+
+local function ShouldReplaceSpell(existingID, candidateID)
+	local scoreA, idA = GetSpellRankScore(existingID)
+	local scoreB, idB = GetSpellRankScore(candidateID)
+	if scoreB ~= scoreA then return scoreB > scoreA end
+	return idB > idA
+end
+
+local function FindActiveEntry(kind, id)
+	if kind == "spell" then
+		local resolved = ResolveSpellID(id) or id
+		local canonical = state.spellCanonical[resolved] or state.spellCanonical[id] or resolved
+		local keyC = "s:" .. canonical
+		local keyR = "s:" .. resolved
+		local keyI = "s:" .. id
+		local entry = state.active[keyC] or state.active[keyR] or state.active[keyI]
+		if not entry then
+			local aliasKey = state.activeAlias[keyC] or state.activeAlias[keyR] or state.activeAlias[keyI]
+			if aliasKey then entry = state.active[aliasKey] end
+		end
+		return entry, canonical
+	elseif kind == "item" then
+		local key = "i:" .. id
+		local entry = state.active[key]
+		if not entry then
+			local aliasKey = state.activeAlias[key]
+			if aliasKey then entry = state.active[aliasKey] end
+		end
+		return entry, id
+	end
+	return nil, id
 end
 
 function ns.GetSkillDisplay(kind, id)
@@ -105,15 +180,31 @@ function ns.FindReadySkill(kind, id)
 	if not (kind and id) then return nil end
 	local list = ns.GetReadyList()
 	local normID = (kind == "spell") and (ResolveSpellID(id) or id) or id
+	local canonID = (kind == "spell") and (state.spellCanonical[normID] or state.spellCanonical[id] or normID) or id
+	local targetSig
+	if kind == "spell" then
+		local icon = C_Spell.GetSpellTexture and (C_Spell.GetSpellTexture(normID) or C_Spell.GetSpellTexture(id))
+		targetSig = GetSpellSignature(normID, icon)
+	end
+	local fuzzyIdx
 	for i, item in ipairs(list) do
 		if item.kind == kind then
-			local itemID = (kind == "spell") and (ResolveSpellID(item.id) or item.id) or item.id
-			if item.id == id or itemID == normID then
-				return i
+			if item.id == id then return i end
+			if kind == "spell" and not fuzzyIdx then
+				local itemNorm = ResolveSpellID(item.id) or item.id
+				local itemCanon = state.spellCanonical[itemNorm] or state.spellCanonical[item.id] or itemNorm
+				if itemNorm == normID or itemCanon == canonID then
+					fuzzyIdx = i
+				elseif targetSig then
+					local itemIcon = C_Spell.GetSpellTexture and (C_Spell.GetSpellTexture(itemNorm) or C_Spell.GetSpellTexture(item.id))
+					if GetSpellSignature(itemNorm, itemIcon) == targetSig then
+						fuzzyIdx = i
+					end
+				end
 			end
 		end
 	end
-	return nil
+	return fuzzyIdx
 end
 
 local function NotifyReadyChanged()
@@ -191,12 +282,11 @@ end
 -- for engraved/rune spells, Classic ranks, and other-stance abilities. Secret-safe in combat.
 function ns.IsWatchedSkillReady(kind, id)
 	if kind == "spell" then
-		local resolved = ResolveSpellID(id) or id
-		local entry = state.active["s:" .. resolved] or state.active["s:" .. id]
+		local entry, canonical = FindActiveEntry("spell", id)
 		if entry and entry.active then
 			-- Multi-charge spell still recharging 1..max-1 charges: check main cooldown NeverSecret flags
 			if entry.fromCharge then
-				local info = C_Spell.GetSpellCooldown(entry.id or resolved)
+				local info = C_Spell.GetSpellCooldown(entry.id or canonical)
 				if info and (not info.isActive or info.isOnGCD) then
 					return true
 				end
@@ -217,7 +307,7 @@ function ns.IsWatchedSkillReady(kind, id)
 				return false
 			end
 		end
-		local entry = state.active["i:" .. id]
+		local entry = FindActiveEntry("item", id)
 		return not (entry and entry.active)
 	end
 	return false
@@ -228,11 +318,9 @@ function ns.PrintReadyStatus()
 	ns.Print(("Ready skills (%d):"):format(#watched))
 	for i = 1, #watched do
 		local item = watched[i]
-		local icon, name, resolved = ns.GetSkillDisplay(item.kind, item.id)
+		local icon, name = ns.GetSkillDisplay(item.kind, item.id)
 		local ready = ns.IsWatchedSkillReady(item.kind, item.id)
-		local entry = (item.kind == "spell")
-			and (state.active["s:" .. (resolved or item.id)] or state.active["s:" .. item.id])
-			or state.active["i:" .. item.id]
+		local entry = FindActiveEntry(item.kind, item.id)
 		local onCd = (entry and entry.active) and "yes" or "no"
 		ns.Print(("  %d. %s [%s:%d] icon=%s ready=%s onCd=%s"):format(
 			i, name or "?", item.kind, item.id, icon and "yes" or "NO", ready and "yes" or "no", onCd))
@@ -245,6 +333,7 @@ end
 function ns.CollectCandidateSkills()
 	local out = {}
 	local seen = {}
+	local spellBySig = {}
 
 	local function Push(kind, id, groupRank, fallbackIcon)
 		if not id or id <= 0 then return end
@@ -258,6 +347,35 @@ function ns.CollectCandidateSkills()
 		icon = icon or fallbackIcon
 		if not icon then return end
 		seen[k] = true
+		if kind == "spell" then
+			local sig = GetSpellSignature(id, icon)
+			if sig then
+				local existing = spellBySig[sig]
+				if existing then
+					if ShouldReplaceSpell(existing.id, id) then
+						existing.id = id
+						existing.icon = icon
+						existing.name = name or existing.name
+						existing.nameLower = (existing.name or ""):lower()
+					end
+					if groupRank < existing.groupRank then
+						existing.groupRank = groupRank
+					end
+					return
+				end
+				local rec = {
+					kind = kind,
+					id = id,
+					icon = icon,
+					name = name or "",
+					nameLower = (name or ""):lower(),
+					groupRank = groupRank,
+				}
+				spellBySig[sig] = rec
+				out[#out + 1] = rec
+				return
+			end
+		end
 		out[#out + 1] = {
 			kind = kind,
 			id = id,
@@ -308,9 +426,10 @@ function ns.CollectCandidateSkills()
 				for slot = first, last do
 					local info = C_SpellBook.GetSpellBookItemInfo(slot, bank)
 					if info and info.itemType == spellType and not info.isPassive and not info.isOffSpec then
+						local isLowRank = C_SpellBook.IsSpellBookItemLowRank and C_SpellBook.IsSpellBookItemLowRank(slot, bank)
 						local isAuto = (C_SpellBook.IsAutoAttackSpellBookItem and C_SpellBook.IsAutoAttackSpellBookItem(slot, bank))
 							or (C_SpellBook.IsRangedAutoAttackSpellBookItem and C_SpellBook.IsRangedAutoAttackSpellBookItem(slot, bank))
-						if not isAuto then
+						if not isLowRank and not isAuto then
 							Push("spell", info.spellID or info.actionID, 3, info.iconID)
 						end
 					end
@@ -337,7 +456,35 @@ local function AddSpell(spellID, fallbackIcon)
 	local icon = (C_Spell.GetSpellTexture and (C_Spell.GetSpellTexture(resolved) or C_Spell.GetSpellTexture(spellID)))
 		or fallbackIcon
 	if not icon then return end
+
+	local sig = GetSpellSignature(resolved, icon)
+	if sig then
+		local existingID = state.spellBySig[sig]
+		if existingID and existingID ~= resolved then
+			if ShouldReplaceSpell(existingID, resolved) then
+				state.trackedSpells[existingID] = nil
+				state.trackedSpells[resolved] = icon
+				state.spellBySig[sig] = resolved
+				for aliasID, targetID in pairs(state.spellCanonical) do
+					if targetID == existingID then
+						state.spellCanonical[aliasID] = resolved
+					end
+				end
+				state.spellCanonical[existingID] = resolved
+				state.spellCanonical[resolved] = resolved
+				if spellID ~= resolved then state.spellCanonical[spellID] = resolved end
+			else
+				state.spellCanonical[resolved] = existingID
+				if spellID ~= resolved then state.spellCanonical[spellID] = existingID end
+			end
+			return
+		end
+		state.spellBySig[sig] = resolved
+	end
+
 	state.trackedSpells[resolved] = icon
+	state.spellCanonical[resolved] = resolved
+	if spellID ~= resolved then state.spellCanonical[spellID] = resolved end
 end
 
 local function AddItem(itemID, fallbackIcon)
@@ -383,9 +530,10 @@ local function ScanSpellBook(collectOnly)
 			for slot = first, last do
 				local info = C_SpellBook.GetSpellBookItemInfo(slot, bank)
 				if info and info.itemType == spellType and not info.isPassive and not info.isOffSpec then
+					local isLowRank = C_SpellBook.IsSpellBookItemLowRank and C_SpellBook.IsSpellBookItemLowRank(slot, bank)
 					local isAuto = (C_SpellBook.IsAutoAttackSpellBookItem and C_SpellBook.IsAutoAttackSpellBookItem(slot, bank))
 						or (C_SpellBook.IsRangedAutoAttackSpellBookItem and C_SpellBook.IsRangedAutoAttackSpellBookItem(slot, bank))
-					if not isAuto then
+					if not isLowRank and not isAuto then
 						local sid = info.spellID or info.actionID
 						if collectOnly then
 							if info.iconID and not collectOnly.seen[info.iconID] then
@@ -429,6 +577,8 @@ function ns:ScanTrackedSources()
 	wipe(state.trackedSpells)
 	wipe(state.trackedItems)
 	wipe(state.trackedActions)
+	wipe(state.spellBySig)
+	wipe(state.spellCanonical)
 	state.dirtySources = false
 
 	local db = ns.db
@@ -456,6 +606,24 @@ function ns:ScanTrackedSources()
 			AddItem(item.id, nil)
 		end
 	end
+
+	wipe(state.trackedSpellList)
+	for spellID in pairs(state.trackedSpells) do
+		state.trackedSpellList[#state.trackedSpellList + 1] = spellID
+	end
+	table.sort(state.trackedSpellList)
+
+	wipe(state.trackedItemList)
+	for itemID in pairs(state.trackedItems) do
+		state.trackedItemList[#state.trackedItemList + 1] = itemID
+	end
+	table.sort(state.trackedItemList)
+
+	wipe(state.trackedActionList)
+	for slot in pairs(state.trackedActions) do
+		state.trackedActionList[#state.trackedActionList + 1] = slot
+	end
+	table.sort(state.trackedActionList)
 
 	RebuildPreviewIcons()
 end
@@ -543,16 +711,79 @@ local function UpsertSecret(key, kind, id, icon, durObj, fromCharge, now)
 	end
 end
 
-local function IsDuplicateActionCooldown(icon, startTime, duration)
-	for _, entry in pairs(state.active) do
-		if entry.seenThisPass and not entry.isSecret and entry.icon == icon
-			and entry.startTime and entry.duration
-			and math.abs(entry.startTime - startTime) < 0.08
-			and math.abs(entry.duration - duration) < 0.08 then
-			return true
+local function CompareEntryPriority(a, b)
+	local pa = KIND_PRIORITY[a.kind] or 9
+	local pb = KIND_PRIORITY[b.kind] or 9
+	if pa ~= pb then return pa < pb end
+	return (a.id or 0) < (b.id or 0)
+end
+
+local function ClearAliasesByPrefix(prefix)
+	for key in pairs(state.activeAlias) do
+		if key:sub(1, 2) == prefix then
+			state.activeAlias[key] = nil
 		end
 	end
-	return false
+end
+
+-- Collapse duplicate active cooldowns deterministically (spell > item > action, then lowest id/slot):
+-- - Readable entries collapse when icon, startTime, and duration all match (within 0.08s),
+--   preserving distinct skills that share a cooldown with different icons.
+-- - Secret combat macro fallbacks ("action") yield to any active spell, item, or earlier macro slot
+--   sharing the exact same icon.
+-- - Suppressed keys are recorded in state.activeAlias so Ready Skills lookups stay accurate.
+local function DeduplicateActive()
+	for aliasKey, targetKey in pairs(state.activeAlias) do
+		local target = state.active[targetKey]
+		if not (target and target.active and not target.finishing) then
+			state.activeAlias[aliasKey] = nil
+		end
+	end
+
+	local list = state.dedupBuf
+	wipe(list)
+	for _, entry in pairs(state.active) do
+		if entry.active and not entry.finishing and entry.icon then
+			list[#list + 1] = entry
+		end
+	end
+
+	local n = #list
+	if n < 2 then return end
+	table.sort(list, CompareEntryPriority)
+
+	local kept = state.keptBuf
+	wipe(kept)
+	for i = 1, n do
+		local entry = list[i]
+		local winner = nil
+		for j = 1, #kept do
+			local prev = kept[j]
+			if prev.icon == entry.icon then
+				if not entry.isSecret and not prev.isSecret then
+					if entry.startTime and entry.duration and prev.startTime and prev.duration
+						and math.abs(entry.startTime - prev.startTime) < 0.08
+						and math.abs(entry.duration - prev.duration) < 0.08 then
+						winner = prev
+						break
+					end
+				elseif entry.kind == "action" then
+					winner = prev
+					break
+				end
+			end
+		end
+
+		if winner then
+			if entry.seenAt and (not winner.seenAt or entry.seenAt < winner.seenAt) then
+				winner.seenAt = entry.seenAt
+			end
+			state.activeAlias[entry.key] = winner.key
+			state.active[entry.key] = nil
+		else
+			kept[#kept + 1] = entry
+		end
+	end
 end
 
 function ns:MarkCooldownFinished(entry, now)
@@ -624,7 +855,9 @@ local function FinalizeCategory(kindFilter, now)
 end
 
 local function ScanSpellCooldowns(now, trustGCD)
-	for spellID, icon in pairs(state.trackedSpells) do
+	for i = 1, #state.trackedSpellList do
+		local spellID = state.trackedSpellList[i]
+		local icon = state.trackedSpells[spellID]
 		local info = C_Spell.GetSpellCooldown(spellID)
 		local onGcd = info and info.isOnGCD
 		local onCd = info and info.isActive and info.isEnabled and not onGcd
@@ -672,7 +905,9 @@ local function ScanSpellCooldowns(now, trustGCD)
 end
 
 local function ScanItemCooldowns(now)
-	for itemID, icon in pairs(state.trackedItems) do
+	for i = 1, #state.trackedItemList do
+		local itemID = state.trackedItemList[i]
+		local icon = state.trackedItems[itemID]
 		local startTime, duration, enable = C_Item.GetItemCooldown(itemID)
 		if enable and not issecretvalue(startTime) and not issecretvalue(duration) then
 			local key = "i:" .. itemID
@@ -683,7 +918,9 @@ local function ScanItemCooldowns(now)
 end
 
 local function ScanActionCooldowns(now, trustGCD)
-	for slot, icon in pairs(state.trackedActions) do
+	for i = 1, #state.trackedActionList do
+		local slot = state.trackedActionList[i]
+		local icon = state.trackedActions[slot]
 		local info = C_ActionBar.GetActionCooldown(slot)
 		local onGcd = info and info.isOnGCD
 		if info and info.isActive and info.isEnabled and not onGcd then
@@ -695,7 +932,7 @@ local function ScanActionCooldowns(now, trustGCD)
 					local durObj = C_ActionBar.GetActionCooldownDuration and C_ActionBar.GetActionCooldownDuration(slot, true)
 					UpsertSecret(key, "action", slot, curIcon, durObj, false, now)
 				end
-			elseif info.duration > MIN_COOLDOWN and not IsDuplicateActionCooldown(curIcon, info.startTime, info.duration) then
+			elseif info.duration > MIN_COOLDOWN then
 				UpsertReadable(key, "action", slot, curIcon, info.startTime, info.duration, now)
 			end
 		end
@@ -707,11 +944,13 @@ function ns:RefreshItemCooldowns()
 		self:ScanTrackedSources()
 	end
 	local now = GetTime()
+	ClearAliasesByPrefix("i:")
 	for _, entry in pairs(state.active) do
 		if entry.kind == "item" then entry.seenThisPass = false end
 	end
 	ScanItemCooldowns(now)
 	FinalizeCategory("item", now)
+	DeduplicateActive()
 	if ns.WakeTimeline then ns:WakeTimeline() end
 	if ns.RefreshReadyTray then ns:RefreshReadyTray() end
 end
@@ -721,11 +960,13 @@ function ns:RefreshActionCooldowns()
 		self:ScanTrackedSources()
 	end
 	local now = GetTime()
+	ClearAliasesByPrefix("a:")
 	for _, entry in pairs(state.active) do
 		if entry.kind == "action" then entry.seenThisPass = false end
 	end
 	ScanActionCooldowns(now, false)
 	FinalizeCategory("action", now)
+	DeduplicateActive()
 	if ns.WakeTimeline then ns:WakeTimeline() end
 	if ns.RefreshReadyTray then ns:RefreshReadyTray() end
 end
@@ -736,6 +977,7 @@ function ns:RefreshCooldowns(trustGCD)
 	end
 
 	local now = GetTime()
+	wipe(state.activeAlias)
 	for _, entry in pairs(state.active) do
 		entry.seenThisPass = false
 	end
@@ -744,6 +986,7 @@ function ns:RefreshCooldowns(trustGCD)
 	ScanItemCooldowns(now)
 	ScanActionCooldowns(now, trustGCD)
 	FinalizeCategory(nil, now)
+	DeduplicateActive()
 
 	if ns.WakeTimeline then ns:WakeTimeline() end
 	if ns.RefreshReadyTray then ns:RefreshReadyTray() end

@@ -1155,13 +1155,17 @@ local function OnCreateZoomLevels(self)
 		repeat until BuildExtra()
 		if t0 and not ahead then ns.loadMs.build, ns.loadMs.builtShown = debugprofilestop() - t0, map:IsShown() end
 	end
-	if not map:IsShown() or self:GetWidth() <= 0 or self:GetHeight() <= 0 then zoomAttached = false return end   -- (daves_map)
+	local cw, ch = self:GetWidth(), self:GetHeight()
+	if not map:IsShown() or not (ns.Safe.Finite(cw, ch) and cw > 0 and ch > 0) then zoomAttached = false return end   -- (daves_map)
 	zoomAttached = true
 	Attach(self.mapID)
 	if not active then return end
-	if S.Chart then S.Chart.Layout(self:GetWidth(), self:GetHeight()) end   -- (the sea chart for the view's shape)
+	if S.Chart then S.Chart.Layout(cw, ch) end   -- (the sea chart for the view's shape)
 	-- (in combat Blizzard's own zoom levels stand: nothing of its map written then, CombatOver puts ours in)
 	if InCombatLockdown() then viewOwner.afterCombat = true return end
+	-- (OpenMap v0.8.18 #698: wait for a finite positive FitPx so ResetZoom never hits "Scale must be > 0")
+	local fit = FitPx()
+	if not (ns.Safe.Finite(fit) and fit > 0) then zoomAttached = false return end
 	local levels = {}
 	local zoom = LeastZoom()
 	local deepest = mod.db.maxZoom * CITY_ZOOM               -- (the deepest anywhere: a city's)

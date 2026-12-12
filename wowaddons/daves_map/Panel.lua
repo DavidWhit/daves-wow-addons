@@ -220,9 +220,6 @@ local function UpdateChromeLayout()
 	if ui.dungMapBtn and (searching or inDetails or tab ~= "dungeon") then
 		ui.dungMapBtn:Hide()
 	end
-	if (searching or inDetails or tab ~= "dungeon" or (ui.openBossModelKey and not ui.openBossModelInScope)) and ns.CloseBossModel then
-		ns.CloseBossModel()
-	end
 
 	local onBaseLayer = tab == "layers" or tab == "tracker"
 	local clickQ = (onBaseLayer and ns.ActiveFocusQuest) and ns.ActiveFocusQuest() or nil
@@ -798,7 +795,6 @@ local function AnchorPanelToChrome()
 		ui.styleBtn:SetActive(ns.IsStyleDialogOpen())
 	end
 	SyncToolbarToggles()
-	if ns.SyncBossModelViewport then ns.SyncBossModelViewport() end
 end
 ns.SyncPanelDock = AnchorPanelToChrome
 
@@ -851,9 +847,6 @@ function ns.ApplyPanelStyle()
 	local curScale = SafeNum(ui.panel:GetScale()) or 1
 	if math.abs(curScale - 1) > 0.001 then
 		ui.panel:SetScale(1)
-	end
-	if ns.SyncBossModelViewport then
-		ns.SyncBossModelViewport()
 	end
 end
 
@@ -1820,7 +1813,6 @@ function ns.InitPanel()
 		if ui.pinBtn then ui.pinBtn:SetActive(false) end
 		if ns.DisarmPinMode then ns.DisarmPinMode() end
 		if ns.HideStyleDialog then ns.HideStyleDialog() end
-		if ns.DetachBossModel then ns.DetachBossModel(true) end
 	end)
 	ns.ApplyPanelStyle()
 	ns.UpdatePanel()

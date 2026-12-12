@@ -26,7 +26,10 @@ DATA = (
     "Labels", "Minimap", "MinimapLOD", "Places", "Reveal", "Tones",
 )
 OPTIONAL_DATA = ("Battlegrounds", "Fog", "GapFills", "Tiles", "ZoneArt")
-EXCLUDE = ("MapChart",)
+EXCLUDE = ("MapChart", "MapLetters")
+LOCALE_DIRS = frozenset({
+    "dede", "eses", "esmx", "frfr", "itit", "kokr", "ptbr", "ruru", "zhcn", "zhtw",
+})
 CODE_RX = re.compile(r"\bfunction\b|\bloadstring\b|\bsetfenv\b|_G\b", re.I)
 DANGEROUS_RX = re.compile(r"\bloadstring\b|\bsetfenv\b|_G\b", re.I)
 IFACE_RX = re.compile(r"(?m)^## Interface:\s*(.+?)\s*$")
@@ -115,7 +118,14 @@ def _patch_places_lua(text: str) -> str:
 
 def _patch_zone_art_lua(text: str) -> str:
     """Drop non-English baked locale declarations when only English MapZones tiles are bundled."""
-    return re.sub(r"\n\tlocales\s*=\s*\{[^}]*\},?", "", text)
+    text = re.sub(r"\n\tlocales\s*=\s*\{[^}]*\},?", "", text)
+    text = re.sub(r"\n\tshared\s*=\s*\{.*?\n\t\},?", "", text, flags=re.S)
+    return text
+
+
+def _patch_banners_lua(text: str) -> str:
+    """Drop non-English banner locale tables when non-English texture subdirs are excluded."""
+    return re.sub(r"\n+-- other languages' banners.*$", "\n", text, flags=re.S)
 
 
 def n0(value):
@@ -252,6 +262,10 @@ def build(source, addon_dir, repo, out_dir):
                 patched = _patch_zone_art_lua(_read(src_lua))
                 with open(dst_lua, "w", encoding="utf-8", newline="\n") as handle:
                     handle.write(patched)
+            elif name == "Banners":
+                patched = _patch_banners_lua(_read(src_lua))
+                with open(dst_lua, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(patched)
             else:
                 shutil.copy2(src_lua, dst_lua)
 
@@ -262,15 +276,13 @@ def build(source, addon_dir, repo, out_dir):
             src_item = os.path.join(tex_src, item)
             dest_item = os.path.join(tex_out, item)
             if os.path.isdir(src_item):
-                if _same_name(item, "MapZones"):
-                    # Keep English root MapZones tiles only (skips ~87 MB of deDE/ptBR/ruRU locale copies).
-                    os.makedirs(dest_item, exist_ok=True)
-                    for entry in os.listdir(src_item):
-                        src_entry = os.path.join(src_item, entry)
-                        if os.path.isfile(src_entry):
-                            shutil.copy2(src_entry, os.path.join(dest_item, entry))
-                else:
-                    shutil.copytree(src_item, dest_item)
+                # Copy texture folder while skipping non-English locale subdirs (deDE/ptBR/ruRU/etc.).
+                def _ignore_locales(_dirpath, entries):
+                    return [e for e in entries if e.casefold() in LOCALE_DIRS]
+
+                shutil.copytree(src_item, dest_item, ignore=_ignore_locales)
+                if not any(os.scandir(dest_item)):
+                    os.rmdir(dest_item)
             else:
                 shutil.copy2(src_item, dest_item)
 

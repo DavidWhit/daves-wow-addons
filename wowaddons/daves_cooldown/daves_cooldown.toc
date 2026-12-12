@@ -2,7 +2,7 @@
 ## Title: Dave's Cooldown
 ## Notes: Directional cooldown timeline with optional docked ready-skill icons, overlap stacking, and Edit Mode settings.
 ## Author: davidwhit5
-## Version: 0.5.2
+## Version: 0.5.3
 ## SavedVariables: daves_cooldownDB
 ## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
 
