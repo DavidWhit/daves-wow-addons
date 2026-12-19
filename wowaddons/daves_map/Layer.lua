@@ -113,14 +113,34 @@ function ns.IsRefLayerZoomedOut()
 	return (view.tierAlpha[3] or 0) <= 0
 end
 
+local function SafeNum(v)
+	return (type(v) == "number" and not issecretvalue(v) and v == v and math.abs(v) < math.huge) and v or nil
+end
+
+local function SyncOverlayLevel()
+	if not view.overlay then return end
+	local level = ns.OverlayLevel()
+	local cur = SafeNum(view.overlay:GetFrameLevel())
+	if cur ~= level then
+		view.overlay:SetFrameLevel(level)
+		if view.hot then view.hot:SetFrameLevel(level + 1) end
+		for _, b in ipairs(view.portBtns) do b:SetFrameLevel(level + 1) end
+	end
+end
+
 local function WindowStale(flying)
 	local win = view.win
 	if not win then return true end
+	if not (SafeNum(win[1]) and SafeNum(win[2]) and SafeNum(win[3]) and SafeNum(win[4]) and SafeNum(win[5])
+		and win[2] > win[1] and win[4] > win[3] and win[5] > 0) then
+		return true
+	end
 	local stitch = ns.StitchWorld()
 	if not stitch then return false end
 	local u, v, zoom = stitch.ViewNow()
-	if not u then return false end
+	if not (SafeNum(u) and SafeNum(v) and SafeNum(zoom) and zoom > 0) then return false end
 	local hu, hv = stitch.ViewHalfExtents(zoom)
+	if not (SafeNum(hu) and SafeNum(hv) and hu > 0 and hv > 0) then return false end
 	return u - hu < win[1] or u + hu > win[2] or v - hv < win[3] or v + hv > win[4]
 		or (zoom > win[5] * 2 and not flying) or zoom < win[5] / 2
 end
@@ -289,10 +309,16 @@ local function PaintIcon(t, i, alpha)
 end
 function ns.PaintCategoryIcon(t, ci) PaintCategory(t, ci, 1) end
 
+local function DisablePixelSnap(t)
+	if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
+	if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
+end
+
 local function Icon(n)
 	local t = view.icons[n]
 	if not t then
 		t = view.overlay:CreateTexture(nil, "ARTWORK", nil, 1)
+		DisablePixelSnap(t)
 		view.icons[n] = t
 	end
 	return t
@@ -302,6 +328,7 @@ local function Ring(n)
 	local t = view.rings[n]
 	if not t then
 		t = view.overlay:CreateTexture(nil, "ARTWORK", nil, 3)
+		DisablePixelSnap(t)
 		t:SetTexture(ns.MEDIA .. "ring")
 		t:SetBlendMode("ADD")
 		view.rings[n] = t
@@ -313,6 +340,7 @@ local function LinkedIcon(n)
 	local t = view.linked[n]
 	if not t then
 		t = view.overlay:CreateTexture(nil, "ARTWORK", nil, 4)
+		DisablePixelSnap(t)
 		view.linked[n] = t
 	end
 	return t
@@ -322,12 +350,16 @@ end
 -- Canvas Geometry & Selection / Hover Highlight Rings
 ---------------------------------------------------------------------------
 local function PinSize(i)
-	local zoomK = 0.75 + 0.5 * (view.curZoom or 0)
+	local z = SafeNum(view.curZoom) or 0
+	if z < 0 then z = 0 elseif z > 1 then z = 1 end
+	local zoomK = 0.75 + 0.5 * z
 	local isPriority = IsPriorityPin(i)
 	if isPriority and zoomK < 0.95 then zoomK = 0.95 end
 	local done = (not isPriority or (IsDungeonOnly() and i ~= ns.FocusedPin())) and ns.PinDone(i)
 	local mult = done and 0.9 or 1
-	return BASE * ns.db.pinScale * zoomK * Style(ns.DATA.cat[i]).size * mult / (view.curScale or 1)
+	local scale = SafeNum(view.curScale)
+	if not scale or scale <= 0 then scale = 1 end
+	return math.max(0.001, BASE * ns.db.pinScale * zoomK * Style(ns.DATA.cat[i]).size * mult / scale)
 end
 
 local function Place(t, x, y, size)
@@ -451,8 +483,9 @@ local function SyncOpenMapPinSets()
 end
 
 local function PortPinSize()
-	local scale = (view.curScale and view.curScale > 0) and view.curScale or 1
-	return 24 * (ns.db and ns.db.pinScale or 1) / scale
+	local scale = SafeNum(view.curScale)
+	if not scale or scale <= 0 then scale = 1 end
+	return math.max(0.001, 24 * (ns.db and ns.db.pinScale or 1) / scale)
 end
 
 local function OnPortBtnEnter(self)
@@ -546,7 +579,7 @@ end
 
 local function Rebuild(duringFlight)
 	local D = ns.DATA
-	local stitch, S = ns.StitchWorld()
+	local stitch = ns.StitchWorld()
 	view.dirty = false
 	view.lastCX, view.lastCY = nil, nil
 	local keepHover = false
@@ -557,12 +590,7 @@ local function Rebuild(duringFlight)
 	view.builtSeamless = Seamless()
 	UpdateLodFades(view.builtSeamless, view.curStitchZoom, view.curZoom)
 	view.builtTierMask = view.tierMask
-	local level = ns.OverlayLevel()
-	if view.overlay and view.overlay:GetFrameLevel() ~= level then
-		view.overlay:SetFrameLevel(level)
-		view.hot:SetFrameLevel(level + 1)
-		for _, b in ipairs(view.portBtns) do b:SetFrameLevel(level + 1) end
-	end
+	SyncOverlayLevel()
 
 	local zMap = (ns.AutoZoneMap and ns.AutoZoneMap()) or (ns.ViewZoneMap and ns.ViewZoneMap()) or view.curMap
 	view.curViewZone = zMap
@@ -618,8 +646,11 @@ local function Rebuild(duringFlight)
 	if canBuild then
 		local u, v, zoom
 		if Seamless() and stitch then u, v, zoom = stitch.ViewNow() end
-		if u and stitch then
-			local hu, hv = stitch.ViewHalfExtents(zoom)
+		local hu, hv = nil, nil
+		if SafeNum(u) and SafeNum(v) and SafeNum(zoom) and zoom > 0 and stitch then
+			hu, hv = stitch.ViewHalfExtents(zoom)
+		end
+		if SafeNum(hu) and SafeNum(hv) and hu > 0 and hv > 0 and stitch then
 			local w = keepWin or {}
 			w[1], w[2], w[3], w[4], w[5] = u - hu * WIN, u + hu * WIN, v - hv * WIN, v + hv * WIN, zoom
 			view.win = w
@@ -780,15 +811,18 @@ OnUpdate = function()
 		end
 	end
 	local sc = WorldMapFrame.ScrollContainer
-	local scale = WorldMapFrame:GetCanvasScale()
-	local zoom = (sc and sc.HasZoomLevels and sc:HasZoomLevels() and sc.zoomLevels and #sc.zoomLevels > 0)
-		and WorldMapFrame:GetCanvasZoomPercent() or 0
+	local rawScale = SafeNum(WorldMapFrame:GetCanvasScale())
+	local scale = (rawScale and rawScale > 0) and rawScale or (SafeNum(view.curScale) or 1)
+	local rawZoom = (sc and sc.HasZoomLevels and sc:HasZoomLevels() and sc.zoomLevels and #sc.zoomLevels > 0)
+		and SafeNum(WorldMapFrame:GetCanvasZoomPercent()) or 0
+	local zoom = rawZoom and math.max(0, math.min(1, rawZoom)) or 0
 	local seamless = Seamless()
 	local sz = nil
 	if seamless and stitch and stitch.ViewNow then
 		local _, _, z = stitch.ViewNow()
-		sz = z
+		sz = SafeNum(z)
 	end
+	SyncOverlayLevel()
 	local animating = seamless and stitch ~= nil and stitch.Flying()
 	local settledFlight = view.wasAnimating and not animating
 	if settledFlight then
@@ -796,11 +830,17 @@ OnUpdate = function()
 		view.dirty = true
 	end
 	view.wasAnimating = animating
+	local canWin = seamless and ns.db and ns.db.enabled and ns.DATA ~= nil
 	local sx, sy, sw, sh = sc:GetCurrentScrollX(), sc:GetCurrentScrollY(), sc:GetWidth(), sc:GetHeight()
 	local camMoved = scale ~= view.checkedScale or sx ~= view.checkedX or sy ~= view.checkedY or sw ~= view.checkedW or sh ~= view.checkedH
 	if camMoved then
 		view.checkedScale, view.checkedX, view.checkedY, view.checkedW, view.checkedH = scale, sx, sy, sw, sh
-		if view.win and WindowStale(animating) then view.dirty = true end
+		if canWin and WindowStale(animating) then view.dirty = true end
+	elseif canWin and not view.win and sz and sz > 0 and stitch then
+		local hu, hv = stitch.ViewHalfExtents(sz)
+		if SafeNum(hu) and SafeNum(hv) and hu > 0 and hv > 0 then
+			view.dirty = true
+		end
 	end
 	if not animating and (camMoved or settledFlight or view.dirty) and ns.ViewZoneMap then
 		local vz = (ns.AutoZoneMap and ns.AutoZoneMap()) or ns.ViewZoneMap()
@@ -894,7 +934,24 @@ function ns.OverlayLevel()
 		local d = levels.definitions and levels.definitions[name]
 		if d then level = math.max(level, d.startLevel + d.range) end
 	end
-	return level
+	local canvas = WorldMapFrame.GetCanvas and WorldMapFrame:GetCanvas()
+	local canvasLvl = canvas and canvas.GetFrameLevel and SafeNum(canvas:GetFrameLevel())
+	if canvasLvl then
+		local base = view.baseCanvasLvl or 3
+		if canvasLvl > base then level = level + (canvasLvl - base) end
+		level = math.max(level, canvasLvl + 10)
+	end
+	local _, S = ns.StitchWorld()
+	if S and (not S.IsShownNow or S.IsShownNow()) then
+		local liveArt = S.LiveArtTop and SafeNum(S.LiveArtTop()) or SafeNum(S.artTop)
+		if liveArt then level = math.max(level, liveArt + 7) end
+		local pr = S.PinRoot and S.PinRoot()
+		if pr and pr.GetFrameLevel then
+			local prLvl = SafeNum(pr:GetFrameLevel())
+			if prLvl then level = math.max(level, prLvl + 6) end
+		end
+	end
+	return math.min(level, 9840)
 end
 
 local function OnHotClick()
@@ -985,6 +1042,8 @@ local function Init()
 	end
 
 	local canvas = WorldMapFrame:GetCanvas()
+	local cLvl = canvas and canvas.GetFrameLevel and SafeNum(canvas:GetFrameLevel())
+	view.baseCanvasLvl = (cLvl and cLvl <= 20) and cLvl or 3
 	local overlay = CreateFrame("Frame", nil, canvas)
 	view.overlay = overlay
 	overlay:SetAllPoints(canvas)

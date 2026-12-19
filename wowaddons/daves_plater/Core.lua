@@ -6,7 +6,7 @@ local ADDON, ns = ...
 
 ns.ADDON = ADDON
 ns.TITLE = "Dave Plater"
-ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "0.2.5"
+ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "0.2.8"
 
 ns.DEFAULTS = {
 	enabled = true,

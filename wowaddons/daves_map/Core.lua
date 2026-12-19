@@ -244,7 +244,7 @@ ns.NO_DATA = "Tell Dave to give me the data file."   -- shown in chat and on the
 
 local DEFAULTS = {
 	enabled = true,         -- draw the layer on the world map
-	panelTab = "tracker",   -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon" | "gather" | "drops"
+	panelTab = "tracker",   -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon" | "gather" | "drops" | "items"
 	pinScale = 1.0,         -- pin size
 	panelScale = 1.0,       -- Dave's Map window scale (0.5..1.5, matching daves_sack)
 	background = 0.8,       -- Dave's Map background opacity (0.2..1.0, matching daves_sack)
@@ -262,6 +262,8 @@ local DEFAULTS = {
 	nodeShimmer = false,    -- optional loot-style golden sparkle on soft-interact harvestable nodes (NodeShimmer.lua)
 	questSort = "lvl",      -- "lvl" | "xp" | "starter" | "name"
 	questSortAsc = true,    -- sort direction for questSort
+	itemsSort = "lvl",      -- "lvl" | "name" | "source" | "drop" (Dungeon Items tab)
+	itemsSortAsc = true,    -- sort direction for itemsSort
 }
 
 -- Same 5 Blizzard dialog backgrounds offered by daves_sack.
@@ -444,7 +446,8 @@ function ns:ADDON_LOADED(name)
 	ns.SyncOpenMapTransports()
 	if daves_mapDB.panelTab ~= "layers" and daves_mapDB.panelTab ~= "tracker"
 		and daves_mapDB.panelTab ~= "zone" and daves_mapDB.panelTab ~= "dungeon"
-		and daves_mapDB.panelTab ~= "gather" and daves_mapDB.panelTab ~= "drops" then
+		and daves_mapDB.panelTab ~= "gather" and daves_mapDB.panelTab ~= "drops"
+		and daves_mapDB.panelTab ~= "items" then
 		daves_mapDB.panelTab = "tracker"
 	end
 

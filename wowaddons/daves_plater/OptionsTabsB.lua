@@ -588,7 +588,7 @@ end)
 -- 10b. Fonts & Bars > Font Gallery
 ---------------------------------------------------------------------------
 ns.RegisterOptionsTab("fonts", function(p)
-	local y = ns.OptHeader(p, "Typography (17+ Built-In & LibSharedMedia Fonts)", C1, -6, FW)
+	local y = ns.OptHeader(p, "Typography (20+ Built-In & LibSharedMedia Fonts)", C1, -6, FW)
 	ns.OptDropdown(p, "Outline Style", C1, y, CW, ns.OUTLINES,
 		function() return ns.db.fontOutline end, function(k) ns.db.fontOutline = k end)
 	ns.OptCheckbox(p, "Drop Shadow", C2, y - 16,

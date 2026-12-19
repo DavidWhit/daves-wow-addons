@@ -333,6 +333,7 @@ local function HasSearchText()
 	return ui.found ~= nil
 		or (ns.GatherSearchText and ns.GatherSearchText() ~= "")
 		or (ns.DropsSearchText and ns.DropsSearchText() ~= "")
+		or (ns.ItemsSearchText and ns.ItemsSearchText() ~= "")
 		or (ui.lastSearchText and ui.lastSearchText ~= "")
 end
 
@@ -341,15 +342,21 @@ local function ApplySearchText(raw)
 	local text = NormalizeSearchText(raw)
 	ui.lastSearchText = text
 	local curTab = ns.db and ns.db.panelTab
-	if curTab == "gather" or curTab == "drops" then
+	if curTab == "gather" or curTab == "drops" or curTab == "items" then
 		ui.found = nil
 		ui.searchOriginMap = nil
 		if curTab == "gather" then
 			if ns.SetDropsSearch then ns.SetDropsSearch("") end
+			if ns.SetItemsSearch then ns.SetItemsSearch("") end
 			if ns.SetGatherSearch then ns.SetGatherSearch(text) end
+		elseif curTab == "drops" then
+			if ns.SetGatherSearch then ns.SetGatherSearch("") end
+			if ns.SetItemsSearch then ns.SetItemsSearch("") end
+			if ns.SetDropsSearch then ns.SetDropsSearch(text) end
 		else
 			if ns.SetGatherSearch then ns.SetGatherSearch("") end
-			if ns.SetDropsSearch then ns.SetDropsSearch(text) end
+			if ns.SetDropsSearch then ns.SetDropsSearch("") end
+			if ns.SetItemsSearch then ns.SetItemsSearch(text) end
 		end
 		if ns.IsSearchActive and ns.IsSearchActive() then
 			ns.SetSearch(nil)
@@ -358,6 +365,7 @@ local function ApplySearchText(raw)
 	end
 	if ns.SetGatherSearch then ns.SetGatherSearch("") end
 	if ns.SetDropsSearch then ns.SetDropsSearch("") end
+	if ns.SetItemsSearch then ns.SetItemsSearch("") end
 	if #text < 2 or not D then
 		ui.found = nil
 		ui.searchOriginMap = nil
@@ -412,7 +420,7 @@ function ns.RunSearch()
 		ui.detailPin = nil
 	end
 	local curTab = ns.db and ns.db.panelTab
-	if curTab == "gather" or curTab == "drops" then
+	if curTab == "gather" or curTab == "drops" or curTab == "items" then
 		ApplySearchText(raw)
 		if ns.OnLayerChanged then ns.OnLayerChanged() end
 		return
@@ -670,6 +678,7 @@ local TAB_NAMES = {
 	dungeon = "Dungeon",
 	gather = "Gathering",
 	drops = "World Drops",
+	items = "Dungeon Items",
 }
 
 local function CaptureNavEntry(reason)
@@ -697,6 +706,24 @@ local function CaptureNavEntry(reason)
 			for _, fd in ipairs(ns.DROPS_FILTER_DEFS) do
 				if fd.key == flt then labelName = fd.label; break end
 			end
+		end
+	elseif curTab == "items" then
+		local clsKey = ns.DungeonItemsClass and ns.DungeonItemsClass() or "ALL"
+		local clsLbl = nil
+		if clsKey ~= "ALL" and ns.ITEM_CLASS_DEFS then
+			for _, cd in ipairs(ns.ITEM_CLASS_DEFS) do
+				if cd.key == clsKey then clsLbl = cd.label; break end
+			end
+		end
+		local dKey, dLbl = "__all__", nil
+		if ns.DungeonItemsDungeonState then
+			dKey, dLbl = ns.DungeonItemsDungeonState()
+		end
+		local shortD = (dKey ~= "__all__" and dLbl) and dLbl:gsub("^Dungeon:%s*", ""):gsub("^Raid:%s*", "") or nil
+		if clsLbl and shortD then
+			labelName = clsLbl .. " - " .. shortD
+		else
+			labelName = clsLbl or shortD
 		end
 	else
 		labelName = zInfo and zInfo.name or nil
@@ -727,6 +754,8 @@ local function CaptureNavEntry(reason)
 		gatherSkill = ns.GatherSkill and ns.GatherSkill() or "m",
 		selectedMaterial = ns.SelectedGatherMaterial and ns.SelectedGatherMaterial() or nil,
 		dropsFilter = ns.DropsFilter and ns.DropsFilter() or "all",
+		itemsClass = ns.DungeonItemsClass and ns.DungeonItemsClass() or "ALL",
+		itemsDungeon = ns.DungeonItemsDungeon and ns.DungeonItemsDungeon() or "__all__",
 	}
 end
 
@@ -755,6 +784,8 @@ local function PushNavState(reason)
 		and (top.gatherSkill or "m") == (entry.gatherSkill or "m")
 		and top.selectedMaterial == entry.selectedMaterial
 		and (top.dropsFilter or "all") == (entry.dropsFilter or "all")
+		and (top.itemsClass or "ALL") == (entry.itemsClass or "ALL")
+		and (top.itemsDungeon or "__all__") == (entry.itemsDungeon or "__all__")
 		and ((not top.mapState and not entry.mapState) or (top.mapState and entry.mapState and top.mapState.map == entry.mapState.map)) then
 		top.scrollPx = entry.scrollPx
 		top.mapState = entry.mapState
@@ -775,6 +806,8 @@ local function PruneSameHistoryTop()
 	local curGatherSkill = ns.GatherSkill and ns.GatherSkill() or "m"
 	local curSelMat = ns.SelectedGatherMaterial and ns.SelectedGatherMaterial() or nil
 	local curDropsFilter = ns.DropsFilter and ns.DropsFilter() or "all"
+	local curItemsClass = ns.DungeonItemsClass and ns.DungeonItemsClass() or "ALL"
+	local curItemsDungeon = ns.DungeonItemsDungeon and ns.DungeonItemsDungeon() or "__all__"
 	while #ui.history > 0 do
 		local top = ui.history[#ui.history]
 		if top.tab == curTab and top.refMode == curRef and top.pin == curPin
@@ -788,7 +821,9 @@ local function PruneSameHistoryTop()
 			and top.detailQuestID == ui.detailQuestID
 			and (top.gatherSkill or "m") == curGatherSkill
 			and top.selectedMaterial == curSelMat
-			and (top.dropsFilter or "all") == curDropsFilter then
+			and (top.dropsFilter or "all") == curDropsFilter
+			and (top.itemsClass or "ALL") == curItemsClass
+			and (top.itemsDungeon or "__all__") == curItemsDungeon then
 			table.remove(ui.history)
 		else
 			break
@@ -873,6 +908,12 @@ function ns.GoBack()
 		end
 	end
 	if ns.SetDropsFilter then ns.SetDropsFilter(entry.dropsFilter or "all", true, true) end
+	if entry.itemsClass and ns.SetDungeonItemsClass then
+		ns.SetDungeonItemsClass(entry.itemsClass, true, true)
+	end
+	if ns.SelectDungeonItemsDungeon then
+		ns.SelectDungeonItemsDungeon(entry.itemsDungeon or "__all__", true, true)
+	end
 	SetSearchQuiet(entry.search or "")
 	if entry.key then ui.scrollByKey[entry.key] = entry.scrollPx or 0 end
 	ui.zoneContextLock = entry.zoneContextLock
@@ -1613,6 +1654,7 @@ function ns.SelectSidebarTab(tabKey)
 	local searching = ui.found ~= nil
 	local hasGatherSearch = (curTab == "gather") and (ns.GatherSearchText and ns.GatherSearchText() ~= "")
 	local hasDropsSearch = (curTab == "drops") and (ns.DropsSearchText and ns.DropsSearchText() ~= "")
+	local hasItemsSearch = (curTab == "items") and (ns.ItemsSearchText and ns.ItemsSearchText() ~= "")
 	local dungShown = ns.IsDungeonViewShown and ns.IsDungeonViewShown() or false
 
 	if not searching and curTab == tabKey then
@@ -1643,6 +1685,29 @@ function ns.SelectSidebarTab(tabKey)
 			end
 			if ns.DropsFilter and ns.DropsFilter() ~= "all" and ns.SetDropsFilter then
 				ns.SetDropsFilter("all", true)
+				return
+			end
+			if ui.scrollPx > 0 then
+				ui.scrollPx = 0
+				if ui.lastKey then ui.scrollByKey[ui.lastKey] = 0 end
+				if ns.RenderPanelRows then ns.RenderPanelRows() end
+			end
+			return
+		end
+		if tabKey == "items" then
+			Sound("IG_CHARACTER_INFO_TAB")
+			if hasItemsSearch then
+				SetSearchQuiet("")
+				if ns.OnLayerChanged then ns.OnLayerChanged() end
+				return
+			end
+			if dungShown and ns.CloseDungeonView then
+				ns.CloseDungeonView(true)
+				if ns.RefreshControls then ns.RefreshControls() end
+				return
+			end
+			if ns.DungeonItemsDungeon and ns.DungeonItemsDungeon() ~= "__all__" and ns.SelectDungeonItemsDungeon then
+				ns.SelectDungeonItemsDungeon("__all__", true)
 				return
 			end
 			if ui.scrollPx > 0 then

@@ -1121,23 +1121,27 @@ end
 ---------------------------------------------------------------------------
 function ns.InitOptions()
 	if not (Settings and Settings.RegisterVerticalLayoutCategory) then return end
-	local category, layout = Settings.RegisterVerticalLayoutCategory(ns.TITLE)
+	local category = Settings.RegisterVerticalLayoutCategory(ns.TITLE)
 	ui.settingsCategory = category
 
-	if layout and CreateSettingsButtonInitializer then
-		layout:AddInitializer(CreateSettingsButtonInitializer(
+	-- IMPORTANT (Forever taint rule): keep addSearchTags = false and register via Settings.RegisterInitializer.
+	-- Passing addSearchTags = true writes initializer.searchTags outside SettingsInbound's secure AttributeDelegate,
+	-- tainting SettingsPanel:FindInitializersMatchingSearchText whenever the user searches in Esc > Options
+	-- (which taints search-result Blizzard controls like Action Bars 2-8 / Status Text and breaks Edit Mode).
+	if Settings.RegisterInitializer and CreateSettingsButtonInitializer then
+		Settings.RegisterInitializer(category, CreateSettingsButtonInitializer(
 			"Full Battle Text Configuration",
 			"Open /dbt",
 			function() ns.OpenOptionsTab("fonts") end,
-			"Open the full Dave Battle Text window with live 17+ font showcase, lane settings, filters, alerts, and /dbt last fight summary.",
-			true
+			"Open the full Dave Battle Text window with live 20+ font showcase, lane settings, filters, alerts, and /dbt last fight summary.",
+			false
 		))
-		layout:AddInitializer(CreateSettingsButtonInitializer(
+		Settings.RegisterInitializer(category, CreateSettingsButtonInitializer(
 			"Test Battle Text",
 			"Run Test",
 			function() if ns.RunTestBurst then ns.RunTestBurst() end end,
 			"Fire a sample combat text burst across your lanes.",
-			true
+			false
 		))
 	end
 

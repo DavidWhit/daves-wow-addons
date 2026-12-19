@@ -22,6 +22,8 @@ local ROW_HEIGHTS = {
 	zsec = 25,
 	zsub = 23,
 	qcols = 22,
+	icols = 22,
+	ditem = 36,
 	lgroup = 25,
 	head = 25,
 	cat = 26,
@@ -1658,6 +1660,8 @@ function ns.BuildPanelItems()
 		key = (ns.BuildGatherTabItems and ns.BuildGatherTabItems()) or "gather"
 	elseif tab == "drops" then
 		key = (ns.BuildWorldDropsTabItems and ns.BuildWorldDropsTabItems()) or "drops"
+	elseif tab == "items" then
+		key = (ns.BuildDungeonItemsTabItems and ns.BuildDungeonItemsTabItems()) or "items"
 	else
 		key = "layers"
 		BuildLayersItems()

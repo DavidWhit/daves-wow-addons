@@ -474,6 +474,379 @@ def build_boss_drops(
 
 
 # ---------------------------------------------------------------------------
+# Dungeon BoE / Trash Drops & Compact Item Metadata (`D.dungeonBoe`, `D.imeta`)
+# ---------------------------------------------------------------------------
+RANDOM_SUFFIX_RX = re.compile(
+    r"\bof\s+(?:the\s+(?:Monkey|Bear|Tiger|Wolf|Eagle|Owl|Whale|Gorilla|Boar|Falcon|"
+    r"Bandit|Knight|Sorcerer|Elder|Channeler|Sun|Moon|Invoker|Seer|Champion|Soldier|"
+    r"Crusader|Marksman|Beast|Vision|Scribe|Shadow|Fiery|Frozen|Nature|Arcane|Holy|"
+    r"Elusive|Stamina|Strength|Agility|Intellect|Spirit|Defense|Healing|Power)|"
+    r"Stamina|Strength|Agility|Intellect|Spirit|Defense|Healing|Arcane Wrath|Fire Wrath|"
+    r"Frost Wrath|Nature's Wrath|Shadow Wrath|Holy Wrath|Striking|Power|Blocking|Eluding|"
+    r"Regeneration|Concentration|Restoration|(?:Fire|Frost|Nature|Shadow|Arcane)\s+Resistance)$",
+    re.I,
+)
+
+# Exact Classic class-restricted dungeon/raid gear itemIDs -> daves_map 9-class bitmask
+# (1=WARRIOR, 2=PALADIN, 4=HUNTER, 8=ROGUE, 16=PRIEST, 32=SHAMAN, 64=MAGE, 128=WARLOCK, 256=DRUID)
+EXACT_CLASS_ITEM_MASK: dict[int, int] = {}
+
+
+def _add_cls_range(lo: int, hi: int, bit: int, skip: tuple[int, ...] = ()) -> None:
+    for _iid in range(lo, hi + 1):
+        if _iid not in skip:
+            EXACT_CLASS_ITEM_MASK[_iid] = bit
+
+
+# Dungeon Set 1 (16666..16737)
+_add_cls_range(16666, 16673, 32)   # Shaman (Elements)
+_add_cls_range(16674, 16681, 4)    # Hunter (Beaststalker)
+_add_cls_range(16682, 16689, 64)   # Mage (Magister)
+_add_cls_range(16690, 16697, 16)   # Priest (Devout)
+_add_cls_range(16698, 16705, 128)  # Warlock (Dreadmist)
+_add_cls_range(16706, 16706, 256)  # Druid (Wildheart Vest)
+_add_cls_range(16714, 16720, 256)  # Druid (Wildheart)
+_add_cls_range(16707, 16713, 8)    # Rogue (Shadowcraft)
+_add_cls_range(16721, 16721, 8)    # Rogue (Shadowcraft Tunic)
+_add_cls_range(16722, 16729, 2)    # Paladin (Lightforge)
+_add_cls_range(16730, 16737, 1)    # Warrior (Valor)
+# Tier 1 (16795..16868)
+_add_cls_range(16795, 16802, 64)   # Mage (Arcanist)
+_add_cls_range(16803, 16810, 128)  # Warlock (Felheart)
+_add_cls_range(16811, 16819, 16, skip=(16818,))  # Priest (Prophecy)
+EXACT_CLASS_ITEM_MASK[16818] = 64  # Mage (Netherwind Belt)
+_add_cls_range(16820, 16827, 8)    # Rogue (Nightslayer)
+_add_cls_range(16828, 16836, 256, skip=(16832,)) # Druid (Cenarion)
+EXACT_CLASS_ITEM_MASK[16832] = 8   # Rogue (Bloodfang Spaulders)
+_add_cls_range(16837, 16844, 32)   # Shaman (Earthfury)
+_add_cls_range(16845, 16852, 4)    # Hunter (Giantstalker)
+_add_cls_range(16853, 16860, 2)    # Paladin (Lawbringer)
+_add_cls_range(16861, 16868, 1)    # Warrior (Might)
+# Tier 2 (16897..16966)
+_add_cls_range(16897, 16904, 256)  # Druid (Stormrage)
+_add_cls_range(16905, 16911, 8)    # Rogue (Bloodfang)
+_add_cls_range(16912, 16918, 64)   # Mage (Netherwind)
+_add_cls_range(16919, 16926, 16)   # Priest (Transcendence)
+_add_cls_range(16927, 16934, 128)  # Warlock (Nemesis)
+_add_cls_range(16935, 16942, 4)    # Hunter (Dragonstalker)
+_add_cls_range(16943, 16950, 32)   # Shaman (Ten Storms)
+_add_cls_range(16951, 16958, 2)    # Paladin (Judgement)
+_add_cls_range(16959, 16966, 1)    # Warrior (Wrath)
+# BWL class trinkets & class-specific BoE drops
+EXACT_CLASS_ITEM_MASK.update({
+    19336: 4,    # Arcane Infused Gem (Hunter)
+    19337: 128,  # The Black Book (Warlock)
+    19339: 64,   # Mind Quickening Gem (Mage)
+    19340: 256,  # Rune of Metamorphosis (Druid)
+    19341: 1,    # Lifegiving Gem (Warrior)
+    19342: 8,    # Venomous Totem (Rogue)
+    19343: 2,    # Scrolls of Blinding Light (Paladin)
+    19344: 32,   # Natural Alignment Crystal (Shaman)
+    19345: 16,   # Aegis of Preservation (Priest)
+    19438: 64,   # Ringo's Blizzard Boots (Mage)
+})
+
+# Canonical normalized dungeon name -> instanceID for QuestieDB pure-dungeon BoE discovery
+NORM_DNAME_TO_INST: dict[str, int] = {
+    "shadowfangkeep": 33,
+    "stormwindstockade": 34,
+    "thestockade": 34,
+    "stockade": 34,
+    "deadmines": 36,
+    "thedeadmines": 36,
+    "wailingcaverns": 43,
+    "razorfenkraul": 47,
+    "blackfathomdeeps": 48,
+    "uldaman": 70,
+    "gnomeregan": 90,
+    "sunkentemple": 109,
+    "thetempleofatalhakkar": 109,
+    "templeofatalhakkar": 109,
+    "razorfendowns": 129,
+    "scarletmonastery": 189,
+    "zulfarrak": 209,
+    "blackrockspire": 229,
+    "blackrockdepths": 230,
+    "onyxiaslair": 249,
+    "scholomance": 289,
+    "zulgurub": 309,
+    "stratholme": 329,
+    "maraudon": 349,
+    "ragefirechasm": 389,
+    "moltencore": 409,
+    "diremaul": 429,
+    "blackwinglair": 469,
+    "ruinsofahnqiraj": 509,
+    "templeofahnqiraj": 531,
+    "ahnqirajtemple": 531,
+    "cityofdalaran": 2959,
+    "thedrownedcity": 2970,
+    "drownedcity": 2970,
+    "blackmawhold": 2974,
+    "alcazprison": 2994,
+    "excavationsitewetlands": 2998,
+    "ruinsoflordaeron": 2999,
+    "shapersterrace": 3001,
+    "kroldokstronghold": 3039,
+    "thehallofthanes": 3065,
+    "hallofthanes": 3065,
+}
+
+
+def build_dungeon_boe(
+    qdb_root: str,
+    wowaddons_dir: str,
+    npcs: dict,
+    items: dict,
+    item_drops: dict,
+    dungeons: dict,
+    forever_dungeons: tuple,
+    boss_drops: dict[int, dict[str, list[int]]],
+    dict_to_list,
+    bad_name_rx,
+) -> tuple[dict[int, list[int]], dict[int, str], dict[str, int]]:
+    """Build per-instance dungeon BoE / trash gear drop lists (`D.dungeonBoe`)."""
+    bosses_by_inst = _read_canonical_bosses(wowaddons_dir)
+    boss_items_by_inst: dict[int, set[int]] = {}
+    for inst_id, inst_tbl in boss_drops.items():
+        s: set[int] = set()
+        for flat in inst_tbl.values():
+            for k in range(0, len(flat), 2):
+                s.add(flat[k])
+        boss_items_by_inst[inst_id] = s
+
+    # Map dungeon areaID -> canonical instID
+    area_to_inst: dict[int, int] = {}
+    for aid, ent in dungeons.items():
+        nm = ent.get(1)
+        if not isinstance(nm, str):
+            continue
+        iid_inst = NORM_DNAME_TO_INST.get(_norm(nm))
+        if not iid_inst:
+            continue
+        area_to_inst[aid] = iid_inst
+        for alt in dict_to_list(ent.get(2, {})):
+            if isinstance(alt, int):
+                area_to_inst[alt] = iid_inst
+    for spec_d in forever_dungeons:
+        iid_inst = NORM_DNAME_TO_INST.get(_norm(spec_d["name"]))
+        if iid_inst:
+            for z in spec_d["zos"]:
+                area_to_inst.setdefault(z, iid_inst)
+
+    # Map NPC -> set of instIDs where it spawns
+    npc_insts: dict[int, set[int]] = {}
+    inst_npcs: dict[int, set[int]] = {}
+    for nid, row in npcs.items():
+        if not isinstance(nid, int) or not isinstance(row, dict):
+            continue
+        sp = row.get(7)
+        if not isinstance(sp, dict):
+            continue
+        iset = {area_to_inst[aid] for aid in sp.keys() if isinstance(aid, int) and aid in area_to_inst}
+        if iset:
+            npc_insts[nid] = iset
+            for inst_id in iset:
+                inst_npcs.setdefault(inst_id, set()).add(nid)
+
+    # 1. AtlasLootClassic curated "Trash" / "Trash Mobs" gear drops per instance
+    al_dir = os.path.join(qdb_root, "atlasloot")
+    atlas_rates: dict[int, dict[int, float]] = {}
+    for fn in ("droprate.lua", "droprate_override.lua"):
+        p = os.path.join(al_dir, fn)
+        if os.path.isfile(p):
+            parsed = _parse_atlas_droprates(open(p, encoding="utf-8", errors="ignore").read())
+            for nid, tbl in parsed.items():
+                atlas_rates.setdefault(nid, {}).update(tbl)
+
+    al_trash_by_inst: dict[int, dict[int, tuple[float, str]]] = {}
+    data_path = os.path.join(al_dir, "data.lua")
+    if os.path.isfile(data_path):
+        al_txt = open(data_path, encoding="utf-8", errors="ignore").read()
+        for m in re.finditer(r'data\["([^"]+)"\]\s*=\s*\{', al_txt):
+            if m.group(1) == "WorldBosses":
+                continue
+            block, _ = _extract_brace_block(al_txt, m.end() - 1)
+            im = re.search(r"\bInstanceID\s*=\s*(\d+)", block)
+            if not im:
+                continue
+            inst_id = int(im.group(1))
+            if inst_id not in bosses_by_inst:
+                continue
+            it_m = re.search(r"\bitems\s*=\s*\{", block)
+            if not it_m:
+                continue
+            items_block, _ = _extract_brace_block(block, it_m.end() - 1)
+            pos, n = 1, len(items_block) - 1
+            while pos < n:
+                ch = items_block[pos]
+                if ch == "-" and pos + 1 < n and items_block[pos + 1] == "-":
+                    nl = items_block.find("\n", pos)
+                    pos = n if nl < 0 else nl + 1
+                    continue
+                if ch == "{":
+                    b_blk, pos = _extract_brace_block(items_block, pos)
+                    nm_m = re.search(
+                        r'\bname\s*=\s*(?:AL(?:IL)?\["([^"]+)"\]|"([^"]+)"|format\([^,]+,\s*AL\["([^"]+)"\])',
+                        b_blk,
+                    )
+                    bname = (nm_m.group(1) or nm_m.group(2) or nm_m.group(3)).strip() if nm_m else ""
+                    if bname.lower() not in ("trash", "trash mobs"):
+                        continue
+                    for diff_m in re.finditer(
+                        r"\[(NORMAL_DIFF|RAID20_DIFF|RAID40_DIFF|ALLIANCE_DIFF|HORDE_DIFF)\]\s*=\s*\{",
+                        b_blk,
+                    ):
+                        d_blk, _ = _extract_brace_block(b_blk, diff_m.end() - 1)
+                        for line in d_blk.splitlines():
+                            rm = re.match(r"\s*\{\s*\d+\s*,\s*(\d+)\b", line)
+                            if not rm:
+                                continue
+                            iid = int(rm.group(1))
+                            if iid < 100 or iid in boss_items_by_inst.get(inst_id, ()):
+                                continue
+                            qrow = items.get(iid)
+                            if not isinstance(qrow, dict) or qrow.get(12) not in (2, 4):
+                                continue
+                            cm = re.search(r"--\s*(.+)$", line)
+                            cname = cm.group(1).strip() if cm else ""
+                            pct = 0.0
+                            in_nids = inst_npcs.get(inst_id, ())
+                            dr_tbl = item_drops.get(iid)
+                            for nid in in_nids:
+                                if nid in atlas_rates and iid in atlas_rates[nid]:
+                                    pct = max(pct, atlas_rates[nid][iid])
+                                if isinstance(dr_tbl, dict):
+                                    v = dr_tbl.get(nid)
+                                    if isinstance(v, (int, float)):
+                                        pct = max(pct, float(v))
+                            prev = al_trash_by_inst.setdefault(inst_id, {}).get(iid)
+                            if not prev or pct > prev[0]:
+                                al_trash_by_inst[inst_id][iid] = (pct, cname)
+                else:
+                    pos += 1
+
+    # 2. QuestieDB Forever pure-dungeon non-boss named gear (for Forever custom dungeons & Classic gaps like Deadmines/Maraudon)
+    qdb_trash_by_inst: dict[int, dict[int, float]] = {}
+    for iid, row in items.items():
+        if not isinstance(iid, int) or not isinstance(row, dict):
+            continue
+        if row.get(12) not in (2, 4):
+            continue
+        # Skip vendor-sold items
+        if dict_to_list(row.get(14, {})):
+            continue
+        nm = row.get(1)
+        if not isinstance(nm, str) or not nm.strip() or bad_name_rx.search(nm):
+            continue
+        if RANDOM_SUFFIX_RX.search(nm.strip()):
+            continue
+        dnpcs = [n for n in dict_to_list(row.get(2, {})) if isinstance(n, int)]
+        dr_tbl = item_drops.get(iid)
+        all_n = set(dnpcs) | ({k for k in dr_tbl.keys() if isinstance(k, int)} if isinstance(dr_tbl, dict) else set())
+        if not all_n or len(all_n) > 40:
+            continue
+        isets = [npc_insts.get(n) for n in all_n]
+        if any(not s for s in isets):
+            continue
+        common = set.intersection(*isets)
+        if len(common) != 1:
+            continue
+        inst_id = next(iter(common))
+        if inst_id not in bosses_by_inst:
+            continue
+        if iid in boss_items_by_inst.get(inst_id, ()):
+            continue
+        if iid in al_trash_by_inst.get(inst_id, ()):
+            continue
+        # For Classic dungeons that already have curated AtlasLootClassic Trash lists (5+ items),
+        # only append Forever-exclusive custom gear (iid >= 200000) so event/tribute/one-off drops don't clutter Classic Trash.
+        if inst_id < 2000 and len(al_trash_by_inst.get(inst_id, ())) >= 5 and iid < 200000:
+            continue
+        pct = 0.0
+        if isinstance(dr_tbl, dict):
+            for nid in all_n:
+                v = dr_tbl.get(nid)
+                if isinstance(v, (int, float)):
+                    pct = max(pct, float(v))
+        qdb_trash_by_inst.setdefault(inst_id, {})[iid] = pct
+
+    dungeon_boe: dict[int, list[int]] = {}
+    boe_names: dict[int, str] = {}
+    total_boe = 0
+    for inst_id in sorted(bosses_by_inst.keys()):
+        merged: list[tuple[int, str, int, float]] = []
+        seen_names: set[str] = set()
+
+        def push_item(iid: int, pct: float, fallback_nm: str = "") -> None:
+            qrow = items.get(iid)
+            qname = qrow.get(1) if isinstance(qrow, dict) else None
+            nm = (qname.strip() if isinstance(qname, str) and qname.strip() else fallback_nm.strip())
+            if not nm or bad_name_rx.search(nm):
+                return
+            nk = nm.lower()
+            if nk in seen_names:
+                return
+            seen_names.add(nk)
+            ilvl = qrow.get(9) if isinstance(qrow, dict) and isinstance(qrow.get(9), int) else 0
+            merged.append((-ilvl, nm, iid, pct))
+            boe_names.setdefault(iid, nm)
+
+        for iid, (pct, cname) in sorted(al_trash_by_inst.get(inst_id, {}).items()):
+            push_item(iid, pct, cname)
+        for iid, pct in sorted(qdb_trash_by_inst.get(inst_id, {}).items()):
+            push_item(iid, pct)
+
+        if merged:
+            merged.sort()
+            flat: list[int] = []
+            for _nilvl, _nm, iid, pct in merged[:40]:
+                flat.append(iid)
+                flat.append(int(round(pct * 10)) if pct > 0 else 0)
+            dungeon_boe[inst_id] = flat
+            total_boe += len(flat) // 2
+
+    return dungeon_boe, boe_names, {
+        "boe_insts": len(dungeon_boe),
+        "boe_items": total_boe,
+    }
+
+
+def build_item_meta(
+    items: dict,
+    boss_drops: dict[int, dict[str, list[int]]],
+    dungeon_boe: dict[int, list[int]],
+) -> dict[int, tuple[int, int, int]]:
+    """Build compact `[itemID] = (itemLevel, requiredLevel, classMask)` for dungeon items."""
+    all_iids: set[int] = set()
+    for inst_tbl in boss_drops.values():
+        for flat in inst_tbl.values():
+            for k in range(0, len(flat), 2):
+                all_iids.add(flat[k])
+    for flat in dungeon_boe.values():
+        for k in range(0, len(flat), 2):
+            all_iids.add(flat[k])
+
+    out: dict[int, tuple[int, int, int]] = {}
+    for iid in sorted(all_iids):
+        row = items.get(iid)
+        ilvl = row.get(9) if isinstance(row, dict) and isinstance(row.get(9), int) and row.get(9) > 0 else 0
+        rlvl = row.get(10) if isinstance(row, dict) and isinstance(row.get(10), int) and row.get(10) > 0 else 0
+        cls_mask = EXACT_CLASS_ITEM_MASK.get(iid, 0)
+        if cls_mask == 0 and isinstance(row, dict) and row.get(12) == 4:
+            sub = row.get(13)
+            if sub == 7:      # Libram -> Paladin
+                cls_mask = 2
+            elif sub == 8:    # Idol -> Druid
+                cls_mask = 256
+            elif sub == 9:    # Totem -> Shaman
+                cls_mask = 32
+        if ilvl > 0 or rlvl > 0 or cls_mask > 0:
+            out[iid] = (ilvl, rlvl, cls_mask)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Known Outdoor World Drops (World Bosses, World Epics, Events, Pets, Recipes, Farming Drops)
 # ---------------------------------------------------------------------------
 WORLD_BOSS_ZONES: dict[str, tuple[int, ...]] = {

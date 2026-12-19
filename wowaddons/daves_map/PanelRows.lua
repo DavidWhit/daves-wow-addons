@@ -29,6 +29,7 @@ local HAS_RARE_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAt
 local HAS_RARE_ALT_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("VignetteKill")) ~= nil
 local HAS_BOSS_ATLAS = (C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("DungeonSkull")) ~= nil
 local hoverBossRow, hoverBossName
+local visDungeonItems = {}
 
 local DUNG_STATUS_STYLE = {
 	ready = {
@@ -181,6 +182,7 @@ local function ResetRow(row)
 	row.colType:SetText("")
 	row.colType:ClearAllPoints()
 	row.colType:Hide()
+	row.colLvl:SetWidth(COL_LVL_W)
 	row.colLvl:SetText("")
 	row.colLvl:ClearAllPoints()
 	row.colLvl:Hide()
@@ -244,6 +246,8 @@ local function RenderRow(row, item, yTop)
 		StyleCol(qc.starterBtn, mode == "starter" and ("Starter" .. arrow) or "Starter", mode == "starter")
 		StyleCol(qc.lvlBtn, mode == "lvl" and ("Lvl" .. arrow) or "Lvl", mode == "lvl")
 		StyleCol(qc.xpBtn, mode == "xp" and ("XP" .. arrow) or "XP", mode == "xp")
+		qc.xpBtn:SetWidth(COL_XP_W)
+		qc.lvlBtn:SetWidth(COL_LVL_W)
 		qc.lvlBtn:ClearAllPoints()
 		qc.nameBtn:ClearAllPoints()
 		local nameLeft = (item.hasTrackCheck or (not ui.found and ns.db and ns.db.panelTab == "tracker")) and 44 or 26
@@ -260,6 +264,38 @@ local function RenderRow(row, item, yTop)
 			qc.nameBtn:SetPoint("LEFT", qc, "LEFT", nameLeft, 0)
 			qc.nameBtn:SetPoint("RIGHT", qc.starterBtn, "LEFT", -COL_STR_GAP, 0)
 		end
+		qc:Show()
+		return
+	end
+
+	if item.kind == "icols" then
+		local qc = row.qcols
+		local mode, asc = "lvl", true
+		if ns.DungeonItemsSort then
+			mode, asc = ns.DungeonItemsSort()
+		end
+		local arrow = asc and " ^" or " v"
+		local function StyleCol(btn, text, active)
+			btn.lbl:SetText(text)
+			if active then
+				btn.lbl:SetTextColor(1, 0.84, 0.25)
+			else
+				btn.lbl:SetTextColor(0.68, 0.70, 0.75)
+			end
+		end
+		qc.xpBtn:SetWidth(COL_DROP_PCT_W)
+		qc.lvlBtn:SetWidth(44)
+		qc.xpBtn:Show()
+		qc.starterBtn:Show()
+		qc.lvlBtn:ClearAllPoints()
+		qc.lvlBtn:SetPoint("RIGHT", qc.xpBtn, "LEFT", -COL_GAP, 0)
+		qc.nameBtn:ClearAllPoints()
+		qc.nameBtn:SetPoint("LEFT", qc, "LEFT", 30, 0)
+		qc.nameBtn:SetPoint("RIGHT", qc.starterBtn, "LEFT", -COL_STR_GAP, 0)
+		StyleCol(qc.nameBtn, mode == "name" and ("Item" .. arrow) or "Item", mode == "name")
+		StyleCol(qc.starterBtn, mode == "source" and ("Boss / BoE" .. arrow) or "Boss / BoE", mode == "source")
+		StyleCol(qc.lvlBtn, mode == "lvl" and ("Lvl" .. arrow) or "Lvl", mode == "lvl")
+		StyleCol(qc.xpBtn, mode == "drop" and ("Drop" .. arrow) or "Drop", mode == "drop")
 		qc:Show()
 		return
 	end
@@ -580,6 +616,82 @@ local function RenderRow(row, item, yTop)
 		row.colLvl:Show()
 		row.colXP:SetText(pctTxt and ("|cffd4b56a" .. pctTxt .. "|r") or "|cff666666-|r")
 		row.colXP:Show()
+		return
+	end
+
+	if item.kind == "ditem" then
+		local e = item.entry
+		if not e then return end
+		local name, hex, icon, _, _, _, liveILvl, liveReq, liveBind = ns.ItemDisplay(e.itemID, true)
+		local alt = item.rowIdx and item.rowIdx % 2 == 0
+		local isLiveBoe = liveBind == 2
+		local isBoe = e.isBoeOnly == true
+		row.rewardBg:ClearAllPoints()
+		row.rewardBg:SetPoint("TOPLEFT", 4, 0)
+		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 0)
+		if isBoe then
+			row.rewardBg:SetColorTexture(0.05, 0.11, 0.07, alt and 0.50 or 0.32)
+			row.selBar:SetColorTexture(0.28, 0.90, 0.46, 0.85)
+		else
+			row.rewardBg:SetColorTexture(0.09, 0.08, 0.06, alt and 0.46 or 0.28)
+			row.selBar:SetColorTexture(0.76, 0.58, 0.24, 0.58)
+		end
+		row.rewardBg:Show()
+		row.selBar:Show()
+
+		row.icon:SetSize(18, 18)
+		row.icon:SetPoint("LEFT", ROW_PAD + 4, 0)
+		row.icon:SetTexture(icon or e.icon or 134400)
+		row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		row.icon:Show()
+
+		row.colXP:SetWidth(COL_DROP_PCT_W)
+		row.colXP:SetPoint("TOPRIGHT", row, "TOPRIGHT", -ROW_PAD, -4)
+		row.colLvl:SetWidth(44)
+		row.colLvl:SetPoint("TOPRIGHT", row.colXP, "TOPLEFT", -COL_GAP, 0)
+
+		row.label:ClearAllPoints()
+		row.label:SetPoint("TOPLEFT", row, "TOPLEFT", ROW_PAD + 26, -3)
+		row.label:SetPoint("RIGHT", row.colLvl, "LEFT", -COL_STR_GAP, 0)
+		row.sub:ClearAllPoints()
+		row.sub:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", ROW_PAD + 26, 3)
+		row.sub:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
+		row.sub:Show()
+
+		local dispName = (type(name) == "string" and name ~= "") and name or e.name or ("Item #" .. tostring(e.itemID))
+		row.label:SetText(("|c%s%s|r"):format(hex or "ffe8d8a8", dispName))
+
+		local showReq = liveReq or (e.reqLvl and e.reqLvl > 0 and e.reqLvl) or nil
+		local showILvl = liveILvl or (e.iLvl and e.iLvl > 0 and e.iLvl) or nil
+		if showReq then
+			row.colLvl:SetText(("|c%sLv %d|r"):format(ns.DiffHex and ns.DiffHex(showReq) or "ffc8ccd4", showReq))
+		elseif showILvl then
+			row.colLvl:SetText(("|cffb8bcc6i%d|r"):format(showILvl))
+		elseif e.dungLo and e.dungLo > 0 then
+			row.colLvl:SetText(("|cff9ea4b0~%d|r"):format(e.dungLo))
+		else
+			row.colLvl:SetText("|cff666666-|r")
+		end
+		row.colLvl:Show()
+
+		local pctTxt = (e.rate10 and e.rate10 > 0 and ns.FormatDropPct) and ns.FormatDropPct(e.rate10) or nil
+		row.colXP:SetText(pctTxt and ("|cffd4b56a" .. pctTxt .. "|r") or "|cff666666-|r")
+		row.colXP:Show()
+
+		local subParts = {}
+		if isBoe then
+			subParts[#subParts + 1] = "|cff59ff73BoE|r"
+		else
+			local boeTag = (e.isBoe or isLiveBoe) and " |cff59ff73[BoE]|r" or ""
+			subParts[#subParts + 1] = "|cffffd200Boss:|r |cffe2e6ec" .. (e.sourceLabel or "Boss") .. "|r" .. boeTag
+		end
+		if e.dungName and e.dungName ~= "" then
+			subParts[#subParts + 1] = "|cffd2a6ff" .. e.dungName .. "|r"
+		end
+		if e.subLabel and e.subLabel ~= "" then
+			subParts[#subParts + 1] = "|cff9ea4b0" .. e.subLabel .. "|r"
+		end
+		row.sub:SetText(table.concat(subParts, "  -  "))
 		return
 	end
 
@@ -1183,7 +1295,7 @@ local function Render()
 
 	if ui.revealItemIdx then
 		local target = items[ui.revealItemIdx]
-		local pinTop = target and target.kind == "boss"
+		local pinTop = target and (target.kind == "boss" or target.pinTop == true)
 		ui.revealItemIdx = nil
 		ui.revealPin = nil
 		ui.revealBoss = nil
@@ -1202,6 +1314,7 @@ local function Render()
 	ui.scrollPx = math.max(0, math.min(ui.scrollPx or 0, maxScroll))
 	local tipOwner = GameTooltip:IsShown() and GameTooltip:GetOwner() or nil
 	local first = FirstVisibleIndex(items, ui.scrollPx)
+	wipe(visDungeonItems)
 	local r = 0
 	for idx = first, #items do
 		local it = items[idx]
@@ -1209,6 +1322,12 @@ local function Render()
 		r = r + 1
 		local row = ui.rows[r] or MakeRow(r)
 		RenderRow(row, it, it.top - ui.scrollPx)
+		if it.kind == "ditem" and it.itemID then
+			visDungeonItems[#visDungeonItems + 1] = it.itemID
+		end
+	end
+	if ns.QueueVisibleDungeonItems then
+		ns.QueueVisibleDungeonItems(visDungeonItems)
 	end
 	for k = r + 1, #ui.rows do
 		local row = ui.rows[k]
@@ -1597,7 +1716,7 @@ local function OnRowClick(row, button)
 	end
 	local D, db = ns.DATA, ns.db
 	local item = row.item
-	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" or item.kind == "bcols" then return end
+	if not (D and db and item) or item.kind == "note" or item.kind == "qcols" or item.kind == "icols" or item.kind == "bcols" then return end
 
 	if item.kind == "head" then
 		if item.action == "toggle_all_layers" then
@@ -1638,7 +1757,11 @@ local function OnRowClick(row, button)
 		return
 	elseif item.kind == "zsec" or item.kind == "zsub" then
 		if item.kind == "zsub" and button ~= "LeftButton" then return end
-		db.zoneFold[item.key] = not item.closed
+		if item.ditemFold and ns.ToggleDungeonItemsSection then
+			ns.ToggleDungeonItemsSection(item.ditemFold, item.ditemSlot, item.ditemSub, item.closed, item.ditemSearching)
+		else
+			db.zoneFold[item.key] = not item.closed
+		end
 		Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
 		ns.OnLayerChanged()
 		return
@@ -1670,6 +1793,9 @@ local function OnRowClick(row, button)
 		return
 	elseif item.kind == "gmat" or item.kind == "gmat_compact" or item.kind == "gzones" or item.kind == "gzone_item" then
 		if ns.ClickGatherDropRow then ns.ClickGatherDropRow(item) end
+		return
+	elseif item.kind == "ditem" then
+		if ns.ClickDungeonItemRow then ns.ClickDungeonItemRow(item) end
 		return
 	elseif item.kind == "dung_open" then
 		local hasPin = item.i and item.i ~= 0
@@ -2109,6 +2235,14 @@ MakeRow = function(r)
 		b.lbl:SetWordWrap(false)
 		b:SetScript("OnClick", function(_, button)
 			if button == "Button4" then ns.GoBack(); return end
+			local curItem = row.item
+			if curItem and curItem.kind == "icols" then
+				if ns.ToggleDungeonItemsSort then
+					local imode = (mode == "xp" and "drop") or (mode == "starter" and "source") or mode
+					ns.ToggleDungeonItemsSort(imode)
+				end
+				return
+			end
 			if ns.ToggleQuestSort then ns.ToggleQuestSort(mode) end
 		end)
 		return b
@@ -2199,6 +2333,8 @@ MakeRow = function(r)
 			ShowRewardItemTooltip(self, item)
 		elseif item.kind == "gmat" or item.kind == "gmat_compact" or item.kind == "gzones" or item.kind == "gzone_item" then
 			if ns.ShowGatherDropTooltip then ns.ShowGatherDropTooltip(self, item) end
+		elseif item.kind == "ditem" then
+			if ns.ShowDungeonItemTooltip then ns.ShowDungeonItemTooltip(self, item) end
 		elseif item.kind == "boss_drop" then
 			if item.inView and ns.HighlightDungeonBoss then
 				hoverBossRow, hoverBossName = self, item.bossName

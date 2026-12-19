@@ -22,5 +22,6 @@ globals = {
 	"SlashCmdList",
 	"StaticPopupDialogs",
 	"daves_platerDB",
-	"daves_plater_OnAddonCompartmentClick",
+	"daves_platerCharDB",
+	"daves_plater_OnCompartmentClick",
 }

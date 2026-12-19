@@ -1408,16 +1408,19 @@ end
 
 function ns.InitOptions()
 	if not (Settings and Settings.RegisterVerticalLayoutCategory) then return end
-	local category, layout = Settings.RegisterVerticalLayoutCategory(ns.TITLE)
+	local category = Settings.RegisterVerticalLayoutCategory(ns.TITLE)
 	ui.settingsCategory = category
 
-	if layout and CreateSettingsButtonInitializer then
-		layout:AddInitializer(CreateSettingsButtonInitializer(
+	-- IMPORTANT (Forever taint rule): keep addSearchTags = false and register via Settings.RegisterInitializer
+	-- so initializer.searchTags is never written outside SettingsInbound's secure AttributeDelegate
+	-- (otherwise searching in Esc > Options taints Blizzard's search-result controls and breaks Edit Mode).
+	if Settings.RegisterInitializer and CreateSettingsButtonInitializer then
+		Settings.RegisterInitializer(category, CreateSettingsButtonInitializer(
 			"Full Plater Configuration",
 			"Open /dplater",
 			function() ns.ToggleOptionsWindow() end,
 			"Open the Dave Plater configuration window with top tabs, live nameplate preview, Enemy/Friendly layouts, Auras, Cast Bar, Custom NPC/Spell Colors, Fonts, Profiles, and CVars.",
-			true
+			false
 		))
 	end
 

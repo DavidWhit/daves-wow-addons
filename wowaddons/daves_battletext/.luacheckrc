@@ -22,5 +22,5 @@ globals = {
 	"SlashCmdList",
 	"StaticPopupDialogs",
 	"daves_battletextDB",
-	"daves_battletext_OnAddonCompartmentClick",
+	"daves_battletext_OnCompartmentClick",
 }

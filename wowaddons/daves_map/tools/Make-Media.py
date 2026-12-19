@@ -13,6 +13,9 @@ Writes uncompressed 32-bit top-left-origin BGRA TGA textures into Media/:
   - tab_tracker.tga (64x64): gold/brass quest tracker checklist icon for the Tracker tab.
   - tab_zone.tga (64x64): gold/brass sculpted quest exclamation icon for the Zone tab.
   - tab_dungeon.tga (64x64): gold/brass dungeon archway portal icon for the Dungeon tab.
+  - tab_gather.tga (64x64): gold/brass mining pickaxe icon for the Gathering tab.
+  - tab_drops.tga (64x64): gold/brass faceted loot gem icon for the World Drops tab.
+  - tab_items.tga (64x64): gold/brass dungeon portcullis gate icon for the Dungeon Items tab.
   - back.tga (64x64): gold/brass left-pointing arrow icon for the slim rail Back button.
   - sparkle.tga (64x64): crisp 4-point white star glint + soft core for additive node shimmer sparkles.
   - gear.tga (64x64): copied from daves_sack/Media/gear.tga if present, for exact visual parity.
@@ -471,6 +474,50 @@ def build_tab_drops_icon(size: int = SIZE) -> bytearray:
     return _render_gold_sdf(size, sdf)
 
 
+def build_tab_items_icon(size: int = SIZE) -> bytearray:
+    """Heavy gold/brass dungeon portcullis gate icon (Dungeon Items tab)."""
+    bgra = bytearray(size * size * 4)
+    for y in range(size):
+        py = y + 0.5
+        for x in range(size):
+            px = x + 0.5
+            # Outer arched stone/brass dungeon gate frame (cx=32, cy=27, r=23.0, walls down to y=55)
+            d_arch_out = max(math.hypot(px - 32.0, min(py, 27.0) - 27.0) - 23.0, py - 55.0)
+            # Inner arched doorway opening (r=15.4)
+            d_opening = math.hypot(px - 32.0, min(py, 27.5) - 27.5) - 15.4
+            d_frame = max(d_arch_out, -d_opening)
+            # Sturdy corner gate pillar feet
+            d_foot_l = _sd_round_box(px, py, 13.0, 53.2, 6.6, 3.4, 1.4)
+            d_foot_r = _sd_round_box(px, py, 51.0, 53.2, 6.6, 3.4, 1.4)
+            # Bold portcullis iron gate bars clipped cleanly inside the archway opening
+            d_bars = 1e6
+            for bx in (23.5, 32.0, 40.5):
+                d_shaft = _sd_round_box(px, py, bx, 30.5, 2.85, 17.5, 0.9)
+                d_spike = _sd_triangle_down(px, py, bx, 46.5, 55.0, 3.0, 0.35)
+                d_bars = min(d_bars, d_shaft, d_spike)
+            # Two bold horizontal locking crossbars spanning across the vertical bars
+            d_cross1 = _sd_round_box(px, py, 32.0, 27.5, 16.0, 2.9, 1.0)
+            d_cross2 = _sd_round_box(px, py, 32.0, 40.5, 16.0, 2.9, 1.0)
+            d_gate_grid = max(min(d_bars, d_cross1, d_cross2), d_opening - 1.4)
+            d_shape = min(d_frame, d_foot_l, d_foot_r, d_gate_grid)
+            if d_shape > 0.8:
+                continue
+            alpha = 1.0 - smoothstep(-0.6, 0.7, d_shape)
+            if alpha <= 0.0:
+                continue
+            on_bar = d_shape == d_gate_grid
+            # Keep portcullis bars crisp bright gold (slimmer dark outline on inner grid bars so they shine at 22x22)
+            d_metal = d_shape + (1.25 if on_bar else 1.85)
+            cyl = 0.88 if on_bar else math.cos(min(1.0, abs(px - 32.0) / 23.0) * 1.1)
+            r, g, b = _shade_gold(px, py, d_metal, max(0.38, cyl), spec_boost=(py < 24.0))
+            idx = (y * size + x) * 4
+            bgra[idx] = _byte(b)
+            bgra[idx + 1] = _byte(g)
+            bgra[idx + 2] = _byte(r)
+            bgra[idx + 3] = _byte(alpha * 255.0)
+    return bgra
+
+
 def build_back_icon(size: int = SIZE) -> bytearray:
     """Crisp bold gold left-pointing arrow for the slim left-rail Back button."""
     def sdf(px: float, py: float):
@@ -554,6 +601,7 @@ def main():
     write_tga_bytes(os.path.join(media, "tab_dungeon.tga"), build_tab_dungeon_icon(SIZE), SIZE)
     write_tga_bytes(os.path.join(media, "tab_gather.tga"), build_tab_gather_icon(SIZE), SIZE)
     write_tga_bytes(os.path.join(media, "tab_drops.tga"), build_tab_drops_icon(SIZE), SIZE)
+    write_tga_bytes(os.path.join(media, "tab_items.tga"), build_tab_items_icon(SIZE), SIZE)
     write_tga_bytes(os.path.join(media, "back.tga"), build_back_icon(SIZE), SIZE)
     sack_gear = os.path.join(here, "..", "..", "daves_sack", "Media", "gear.tga")
     if os.path.isfile(sack_gear):

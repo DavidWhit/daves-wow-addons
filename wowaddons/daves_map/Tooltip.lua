@@ -314,7 +314,22 @@ local function SafeHeight(fs)
 end
 
 local function BannerFrameLevel()
-	return WorldMapFrame:GetPinFrameLevelsManager():GetValidFrameLevel("PIN_FRAME_LEVEL_TOPMOST") + 6
+	local top = WorldMapFrame:GetPinFrameLevelsManager():GetValidFrameLevel("PIN_FRAME_LEVEL_TOPMOST") + 6
+	local S
+	if ns.StitchWorld then
+		local _
+		_, S = ns.StitchWorld()
+	end
+	if S and S.LiveArtTop and S.artTop then
+		local live = S.LiveArtTop()
+		if type(live) == "number" and not issecretvalue(live) and live > S.artTop then
+			top = top + (live - S.artTop)
+		end
+	end
+	if ns.OverlayLevel then
+		top = math.max(top, ns.OverlayLevel() + 20)
+	end
+	return math.min(top, 9860)
 end
 
 local function SetBannerMinimized(minimized)

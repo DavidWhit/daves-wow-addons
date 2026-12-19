@@ -1,11 +1,11 @@
 -- daves_stancebars / LayoutStore.lua
 -- Single owner of per-character/per-spec bar mappings and saved 12-slot skill layouts,
--- plus out-of-combat snapshot, restore, copy, and direct slot editing.
+-- plus zero-allocation slot diffing and out-of-combat snapshot, restore, copy, and editing.
 
 local _, ns = ...
 
-local PAGE_SLOT_COUNT = 12
-local RANDOM_MOUNT_ID = 268435455
+local PAGE_SLOT_COUNT = ns.PAGE_SLOT_COUNT or 12
+local RANDOM_MOUNT_ID = ns.RANDOM_MOUNT_ID or 268435455
 
 ---------------------------------------------------------------------------
 -- Profile ownership (stored strictly inside per-character daves_stancebarsCharDB)
@@ -63,6 +63,77 @@ function ns.ResolveTargetPage(specIdx, barIndex, stanceId)
 	return bar.defaultPage
 end
 
+-- Returns nil when live slot operations are safe for (specIdx, barIndex, stanceId),
+-- or a reason string ("inactive_spec" | "ooc_occupied" | "ooc_inactive") when read-only.
+function ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
+	local isActiveSpec = (specIdx == ns.GetEffectiveSpecIndex())
+	if not isActiveSpec then
+		return "inactive_spec"
+	end
+	local bar = ns.GetBarByIndex(barIndex)
+	if not bar then return "no_bar" end
+
+	local assigned = ns.GetAssignedPage(specIdx, barIndex, stanceId)
+	local activeForm = ns.GetActiveStance()
+	local isCurrentStance = (stanceId == activeForm)
+	local oocBusy = ns.IsBarOocOccupied and ns.IsBarOocOccupied(barIndex) or false
+
+	if oocBusy and (assigned == bar.defaultPage) then
+		return "ooc_occupied"
+	end
+	if assigned == "ooc" and not isCurrentStance then
+		return "ooc_inactive"
+	end
+	return nil
+end
+
+function ns.SetBarSwapEnabled(specIdx, barIndex, enabled)
+	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
+	cfg.enabled = enabled and true or false
+	if cfg.enabled and not next(cfg.pages) then
+		ns.AutoAssignBarPages(specIdx, barIndex)
+	end
+	if not cfg.enabled and specIdx == ns.GetEffectiveSpecIndex() and ns.SetBarOocOccupied then
+		ns.SetBarOocOccupied(barIndex, nil)
+	end
+	if specIdx == ns.GetEffectiveSpecIndex() and ns.RebuildDriver then
+		ns.RebuildDriver()
+	end
+end
+
+function ns.SetStancePageAssignment(specIdx, barIndex, stanceId, pageValue)
+	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
+	local prev = cfg.pages[stanceId]
+	cfg.pages[stanceId] = pageValue
+	if prev == "ooc" and pageValue ~= "ooc" and specIdx == ns.GetEffectiveSpecIndex() and ns.SetBarOocOccupied then
+		if ns.GetBarOocOccupiedForm and ns.GetBarOocOccupiedForm(barIndex) == stanceId then
+			local bar = ns.GetBarByIndex(barIndex)
+			if bar and pageValue == bar.defaultPage then
+				ns.SetBarOocOccupied(barIndex, nil)
+			elseif bar then
+				-- Restore a defaultPage stance's saved layout before releasing oocOccupied so defaultPage isn't left clobbered.
+				local restoreLayout = nil
+				local stances = ns.GetCharacterStances()
+				for i = 1, #stances do
+					local stId = stances[i].id
+					if stId ~= stanceId and ns.GetAssignedPage(specIdx, barIndex, stId) == bar.defaultPage and cfg.layouts[stId] then
+						restoreLayout = cfg.layouts[stId]
+						break
+					end
+				end
+				if not restoreLayout then
+					ns.SetBarOocOccupied(barIndex, nil)
+				elseif ns.ApplyLayoutToPage(bar.defaultPage, restoreLayout) then
+					ns.SetBarOocOccupied(barIndex, nil)
+				end
+			end
+		end
+	end
+	if specIdx == ns.GetEffectiveSpecIndex() and ns.RebuildDriver then
+		ns.RebuildDriver()
+	end
+end
+
 ---------------------------------------------------------------------------
 -- One-click Auto-Assign Free Bars (prefers hidden Blizzard bars + Extra Page 2)
 ---------------------------------------------------------------------------
@@ -77,7 +148,8 @@ function ns.AutoAssignBarPages(specIdx, barIndex)
 
 	-- Collect pages already claimed by OTHER enabled bars in this spec, or visible Blizzard bars.
 	local reserved = {}
-	for _, otherBar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local otherBar = ns.BARS[i]
 		if otherBar.index ~= barIndex then
 			local oCfg = profile.bars[otherBar.index]
 			if oCfg and oCfg.enabled then
@@ -97,24 +169,24 @@ function ns.AutoAssignBarPages(specIdx, barIndex)
 		end
 	end
 
-	-- First stance keeps this bar's own native page.
 	local assignedCombat = 0
 	local assignedOoc = 0
 	local usedHere = {}
 
-	for idx, st in ipairs(stances) do
+	for idx = 1, #stances do
+		local st = stances[idx]
 		if idx == 1 then
 			cfg.pages[st.id] = bar.defaultPage
 			usedHere[bar.defaultPage] = true
 			assignedCombat = assignedCombat + 1
 		else
 			local picked = nil
-			-- Prefer keeping an existing non-conflicting assignment if valid.
 			local existing = cfg.pages[st.id]
 			if type(existing) == "number" and not reserved[existing] and not usedHere[existing] then
 				picked = existing
 			else
-				for _, pageNum in ipairs(AUTO_CANDIDATE_ORDER) do
+				for j = 1, #AUTO_CANDIDATE_ORDER do
+					local pageNum = AUTO_CANDIDATE_ORDER[j]
 					if not reserved[pageNum] and not usedHere[pageNum] then
 						picked = pageNum
 						break
@@ -126,7 +198,6 @@ function ns.AutoAssignBarPages(specIdx, barIndex)
 				usedHere[picked] = true
 				assignedCombat = assignedCombat + 1
 			else
-				-- All free server pages are taken; fall back cleanly to Saved Layout (OOC) mode.
 				cfg.pages[st.id] = "ooc"
 				assignedOoc = assignedOoc + 1
 			end
@@ -139,7 +210,8 @@ end
 function ns.AutoAssignAllEnabledBars(specIdx)
 	local profile = ns.GetSpecProfile(specIdx)
 	local totalCombat, totalOoc, barCount = 0, 0, 0
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		local cfg = profile.bars[bar.index]
 		if cfg and cfg.enabled then
 			barCount = barCount + 1
@@ -152,7 +224,7 @@ function ns.AutoAssignAllEnabledBars(specIdx)
 end
 
 ---------------------------------------------------------------------------
--- Snapshot & comparison helpers
+-- Zero-allocation Slot Diffing & Snapshot Helpers
 ---------------------------------------------------------------------------
 function ns.SnapshotPage(pageNum)
 	local startSlot = ns.PageSlotRange(pageNum)
@@ -166,14 +238,38 @@ function ns.SnapshotPage(pageNum)
 	return slots
 end
 
-local function EntriesEqual(a, b)
-	if a == nil and b == nil then return true end
-	if a == nil or b == nil then return false end
-	if a.kind ~= b.kind then return false end
-	if a.kind == "macro" or a.kind == "equipmentset" then
-		return (a.name or "") == (b.name or "")
+local function SlotMatchesEntry(slot, desired)
+	local hasAction = C_ActionBar.HasAction(slot)
+	if desired == nil then
+		return not hasAction
 	end
-	return a.id == b.id
+	if not hasAction then
+		return false
+	end
+
+	local kind, id, subType = GetActionInfo(slot)
+	if not kind or issecretvalue(kind) or kind ~= desired.kind then
+		return false
+	end
+
+	if kind == "macro" then
+		local label = C_ActionBar.GetActionText(slot)
+		if issecretvalue(label) then label = nil end
+		local safeSubType = (subType and not issecretvalue(subType)) and subType or ""
+		local isRawIndex = (safeSubType == "") and id and not issecretvalue(id) and type(id) == "number" and id >= 1 and id <= 150
+		local liveName = (label and label ~= "") and label or (isRawIndex and GetMacroInfo(id)) or ""
+		local savedName = desired.name or ""
+		if savedName ~= "" or liveName ~= "" then
+			return liveName == savedName
+		end
+		return isRawIndex and id == desired.id
+	elseif kind == "equipmentset" then
+		if not id or issecretvalue(id) then return false end
+		return tostring(id) == (desired.name or "")
+	else
+		if issecretvalue(id) then return false end
+		return id == desired.id
+	end
 end
 
 function ns.CountLayoutActions(layout)
@@ -189,8 +285,7 @@ function ns.DoesPageMatchLayout(pageNum, layout)
 	if type(layout) ~= "table" then return false end
 	local startSlot = ns.PageSlotRange(pageNum)
 	for i = 1, PAGE_SLOT_COUNT do
-		local live = ns.InspectActionSlot(startSlot + i - 1)
-		if not EntriesEqual(live, layout[i]) then
+		if not SlotMatchesEntry(startSlot + i - 1, layout[i]) then
 			return false
 		end
 	end
@@ -198,42 +293,62 @@ function ns.DoesPageMatchLayout(pageNum, layout)
 end
 
 ---------------------------------------------------------------------------
--- Out-of-combat action pickup & slot placement
+-- Out-of-combat action pickup & slot placement (with per-apply lookup cache)
 ---------------------------------------------------------------------------
-local function FindMacroIndexByName(macroName)
-	if not macroName or macroName == "" then return nil end
+local function GetMacroLookup(ctx)
+	if ctx.macros then return ctx.macros end
+	local map = {}
 	local numGlobal, numChar = GetNumMacros()
 	local totalGlobal = numGlobal or 0
 	local totalChar = numChar or 0
 	for i = 1, totalGlobal do
 		local name = GetMacroInfo(i)
-		if name == macroName then return i end
+		if name and not map[name] then map[name] = i end
 	end
 	for i = 121, 120 + totalChar do
 		local name = GetMacroInfo(i)
-		if name == macroName then return i end
+		if name and not map[name] then map[name] = i end
 	end
-	return nil
+	ctx.macros = map
+	return map
 end
 
-local function FindFlyoutSpellBookSlot(flyoutID)
-	if not (flyoutID and C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines) then return nil end
-	local numLines = C_SpellBook.GetNumSpellBookSkillLines() or 0
-	for lineIdx = 1, numLines do
-		local lineInfo = C_SpellBook.GetSpellBookSkillLineInfo(lineIdx)
-		if lineInfo and lineInfo.itemIndexOffset and lineInfo.numSpellBookItems then
-			for slot = lineInfo.itemIndexOffset + 1, lineInfo.itemIndexOffset + lineInfo.numSpellBookItems do
-				local itemInfo = C_SpellBook.GetSpellBookItemInfo(slot, Enum.SpellBookSpellBank.Player)
-				if itemInfo and itemInfo.itemType == Enum.SpellBookItemType.Flyout and itemInfo.actionID == flyoutID then
-					return slot
+local function GetFlyoutLookup(ctx)
+	if ctx.flyouts then return ctx.flyouts end
+	local map = {}
+	if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines then
+		local numLines = C_SpellBook.GetNumSpellBookSkillLines() or 0
+		for lineIdx = 1, numLines do
+			local lineInfo = C_SpellBook.GetSpellBookSkillLineInfo(lineIdx)
+			if lineInfo and lineInfo.itemIndexOffset and lineInfo.numSpellBookItems then
+				for slot = lineInfo.itemIndexOffset + 1, lineInfo.itemIndexOffset + lineInfo.numSpellBookItems do
+					local itemInfo = C_SpellBook.GetSpellBookItemInfo(slot, Enum.SpellBookSpellBank.Player)
+					if itemInfo and itemInfo.itemType == Enum.SpellBookItemType.Flyout and itemInfo.actionID then
+						map[itemInfo.actionID] = slot
+					end
 				end
 			end
 		end
 	end
-	return nil
+	ctx.flyouts = map
+	return map
 end
 
-local function PickupSavedEntry(entry)
+local function GetMountLookup(ctx)
+	if ctx.mounts then return ctx.mounts end
+	local map = {}
+	if C_MountJournal and C_MountJournal.GetNumDisplayedMounts then
+		local num = C_MountJournal.GetNumDisplayedMounts() or 0
+		for i = 1, num do
+			local mountID = C_MountJournal.GetDisplayedMountID(i)
+			if mountID then map[mountID] = i end
+		end
+	end
+	ctx.mounts = map
+	return map
+end
+
+local function PickupSavedEntry(entry, ctx)
 	if type(entry) ~= "table" or not entry.kind then return false end
 	ClearCursor()
 
@@ -258,7 +373,7 @@ local function PickupSavedEntry(entry)
 		end
 		return false
 	elseif entry.kind == "macro" then
-		local idx = FindMacroIndexByName(entry.name) or entry.id
+		local idx = (entry.name and entry.name ~= "" and GetMacroLookup(ctx)[entry.name]) or entry.id
 		if idx then
 			PickupMacro(idx)
 			return GetCursorInfo() ~= nil
@@ -284,14 +399,11 @@ local function PickupSavedEntry(entry)
 			C_MountJournal.Pickup(0)
 			return GetCursorInfo() ~= nil
 		end
-		if entry.id and C_MountJournal.GetNumDisplayedMounts then
-			local num = C_MountJournal.GetNumDisplayedMounts() or 0
-			for i = 1, num do
-				if C_MountJournal.GetDisplayedMountID(i) == entry.id then
-					C_MountJournal.Pickup(i)
-					if GetCursorInfo() then return true end
-					break
-				end
+		if entry.id then
+			local dispIdx = GetMountLookup(ctx)[entry.id]
+			if dispIdx then
+				C_MountJournal.Pickup(dispIdx)
+				if GetCursorInfo() then return true end
 			end
 		end
 		if entry.spellID then
@@ -300,7 +412,7 @@ local function PickupSavedEntry(entry)
 		end
 		return false
 	elseif entry.kind == "flyout" then
-		local bookSlot = FindFlyoutSpellBookSlot(entry.id)
+		local bookSlot = entry.id and GetFlyoutLookup(ctx)[entry.id]
 		if bookSlot then
 			C_SpellBook.PickupSpellBookItem(bookSlot, Enum.SpellBookSpellBank.Player)
 			return GetCursorInfo() ~= nil
@@ -317,7 +429,7 @@ local function PickupSavedEntry(entry)
 	return false
 end
 
-function ns.ApplyLayoutToPage(pageNum, layout)
+function ns.ApplyLayoutToPage(pageNum, layout, lookupCtx)
 	if InCombatLockdown() then
 		return false, "in_combat", 0
 	end
@@ -328,21 +440,21 @@ function ns.ApplyLayoutToPage(pageNum, layout)
 		return false, "cursor_busy", 0
 	end
 
+	local ctx = lookupCtx or {}
 	local startSlot = ns.PageSlotRange(pageNum)
 	local skipped = 0
 
 	for i = 1, PAGE_SLOT_COUNT do
 		local slot = startSlot + i - 1
 		local desired = layout[i]
-		local current = ns.InspectActionSlot(slot)
-		if not EntriesEqual(current, desired) then
+		if not SlotMatchesEntry(slot, desired) then
 			if desired == nil then
 				if C_ActionBar.HasAction(slot) then
 					PickupAction(slot)
 					ClearCursor()
 				end
 			else
-				if PickupSavedEntry(desired) then
+				if PickupSavedEntry(desired, ctx) then
 					PlaceAction(slot)
 					ClearCursor()
 				else
@@ -360,17 +472,23 @@ end
 -- High-level Save / Load / Copy / Direct Slot Edit actions
 ---------------------------------------------------------------------------
 function ns.SaveBarStanceLayout(specIdx, barIndex, stanceId)
+	local blockReason = ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
+	if blockReason then return nil, blockReason end
 	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
 	local pageNum = ns.ResolveTargetPage(specIdx, barIndex, stanceId)
-	if not pageNum then return nil end
+	if not pageNum then return nil, "no_page" end
 	local snap = ns.SnapshotPage(pageNum)
 	cfg.layouts[stanceId] = snap
-	return snap
+	return snap, nil
 end
 
 function ns.LoadBarStanceLayout(specIdx, barIndex, stanceId)
 	if InCombatLockdown() then
 		return false, "in_combat", 0
+	end
+	local blockReason = ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
+	if blockReason then
+		return false, blockReason, 0
 	end
 	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
 	local layout = cfg.layouts[stanceId]
@@ -388,13 +506,9 @@ function ns.CopyStanceLayout(specIdx, barIndex, fromStanceId, toStanceId)
 	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
 	local isActiveSpec = (specIdx == ns.GetEffectiveSpecIndex())
 	local sourceLayout = cfg.layouts[fromStanceId]
-	if not sourceLayout and isActiveSpec then
+	if not sourceLayout and isActiveSpec and not ns.GetStanceEditBlockReason(specIdx, barIndex, fromStanceId) then
 		local srcPage = ns.ResolveTargetPage(specIdx, barIndex, fromStanceId)
-		local srcAssigned = ns.GetAssignedPage(specIdx, barIndex, fromStanceId)
-		local bar = ns.GetBarByIndex(barIndex)
-		local oocBusy = bar and ns.IsBarOocOccupied and ns.IsBarOocOccupied(barIndex)
-		local activeForm = GetShapeshiftForm and GetShapeshiftForm() or 0
-		if srcPage and (type(srcAssigned) == "number" or fromStanceId == activeForm) and not (oocBusy and srcPage == bar.defaultPage and fromStanceId ~= activeForm) then
+		if srcPage then
 			sourceLayout = ns.SnapshotPage(srcPage)
 		end
 	end
@@ -405,55 +519,52 @@ function ns.CopyStanceLayout(specIdx, barIndex, fromStanceId, toStanceId)
 	local copy = ns.DeepCopy(sourceLayout)
 	cfg.layouts[toStanceId] = copy
 
-	if isActiveSpec and not InCombatLockdown() then
-		local dstAssigned = ns.GetAssignedPage(specIdx, barIndex, toStanceId)
-		local activeForm = GetShapeshiftForm and GetShapeshiftForm() or 0
-		local bar = ns.GetBarByIndex(barIndex)
-		local oocBusy = bar and ns.IsBarOocOccupied and ns.IsBarOocOccupied(barIndex)
-		if type(dstAssigned) == "number" and not (oocBusy and dstAssigned == bar.defaultPage) then
-			return ns.ApplyLayoutToPage(dstAssigned, copy)
-		elseif dstAssigned == "ooc" and activeForm == toStanceId and bar then
-			return ns.ApplyLayoutToPage(bar.defaultPage, copy)
+	if isActiveSpec and not InCombatLockdown() and not ns.GetStanceEditBlockReason(specIdx, barIndex, toStanceId) then
+		local dstPage = ns.ResolveTargetPage(specIdx, barIndex, toStanceId)
+		if dstPage then
+			return ns.ApplyLayoutToPage(dstPage, copy)
 		end
 	end
 	return true, nil, 0
 end
 
 function ns.SaveAllCurrentBars(specIdx, stanceId)
+	if specIdx ~= ns.GetEffectiveSpecIndex() then return 0 end
 	local profile = ns.GetSpecProfile(specIdx)
 	local count = 0
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		local cfg = profile.bars[bar.index]
 		if cfg and cfg.enabled then
-			ns.SaveBarStanceLayout(specIdx, bar.index, stanceId)
-			count = count + 1
+			local snap = ns.SaveBarStanceLayout(specIdx, bar.index, stanceId)
+			if snap then count = count + 1 end
 		end
 	end
 	return count
 end
 
 function ns.SaveAllCurrentBarsForActive()
-	local specIdx = ns.GetEffectiveSpecIndex()
-	local formId = GetShapeshiftForm and GetShapeshiftForm() or 0
-	return ns.SaveAllCurrentBars(specIdx, formId)
+	return ns.SaveAllCurrentBars(ns.GetEffectiveSpecIndex(), ns.GetActiveStance())
 end
 
 function ns.ApplyAllSpecLayouts(specIdx)
 	if InCombatLockdown() then return 0, 0, "in_combat" end
 	if GetCursorInfo() then return 0, 0, "cursor_busy" end
 	local profile = ns.GetSpecProfile(specIdx)
-	local activeForm = GetShapeshiftForm and GetShapeshiftForm() or 0
+	local activeForm = ns.GetActiveStance()
 	local applied, totalSkipped = 0, 0
 	local writtenPages = {}
+	local lookupCtx = {}
 
 	-- Pass 1: Restore all combat-backed numeric pages deterministically first.
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		local cfg = profile.bars[bar.index]
 		if cfg and cfg.enabled and cfg.layouts then
 			for stanceId, layout in pairs(cfg.layouts) do
 				local assigned = ns.GetAssignedPage(specIdx, bar.index, stanceId)
 				if type(assigned) == "number" and not writtenPages[assigned] then
-					local ok, _, skipped = ns.ApplyLayoutToPage(assigned, layout)
+					local ok, _, skipped = ns.ApplyLayoutToPage(assigned, layout, lookupCtx)
 					if ok then
 						writtenPages[assigned] = true
 						applied = applied + 1
@@ -465,13 +576,14 @@ function ns.ApplyAllSpecLayouts(specIdx)
 	end
 
 	-- Pass 2: Active "ooc" overflow stance supersedes bar.defaultPage deterministically.
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		local cfg = profile.bars[bar.index]
 		if cfg and cfg.enabled and cfg.layouts then
 			local assigned = ns.GetAssignedPage(specIdx, bar.index, activeForm)
 			local layout = cfg.layouts[activeForm]
 			if assigned == "ooc" and layout then
-				local ok, _, skipped = ns.ApplyLayoutToPage(bar.defaultPage, layout)
+				local ok, _, skipped = ns.ApplyLayoutToPage(bar.defaultPage, layout, lookupCtx)
 				if ok then
 					if ns.SetBarOocOccupied then ns.SetBarOocOccupied(bar.index, activeForm) end
 					applied = applied + 1
@@ -493,6 +605,8 @@ end
 -- Direct slot editing from the visual 12-slot preview strip (out of combat only).
 function ns.PlaceCursorInBarSlot(specIdx, barIndex, stanceId, slotOffset)
 	if InCombatLockdown() then return false, "in_combat" end
+	local blockReason = ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
+	if blockReason then return false, blockReason end
 	if not GetCursorInfo() then return false, "no_cursor" end
 	local pageNum = ns.ResolveTargetPage(specIdx, barIndex, stanceId)
 	if not pageNum then return false, "no_page" end
@@ -503,7 +617,6 @@ function ns.PlaceCursorInBarSlot(specIdx, barIndex, stanceId, slotOffset)
 	-- onto the cursor so the player can swap/rearrange skills cleanly (matches ActionButton.lua).
 	PlaceAction(slot)
 
-	-- Also keep the saved snapshot in sync if one already exists for this bar+stance.
 	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
 	if cfg.layouts[stanceId] then
 		cfg.layouts[stanceId][slotOffset] = ns.InspectActionSlot(slot)
@@ -513,6 +626,8 @@ end
 
 function ns.ClearBarSlot(specIdx, barIndex, stanceId, slotOffset)
 	if InCombatLockdown() then return false, "in_combat" end
+	local blockReason = ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
+	if blockReason then return false, blockReason end
 	local pageNum = ns.ResolveTargetPage(specIdx, barIndex, stanceId)
 	if not pageNum then return false, "no_page" end
 
@@ -534,5 +649,8 @@ function ns.ResetSpecProfile(specIdx)
 	local idx = (specIdx == 2) and 2 or 1
 	if ns.db then
 		ns.db.specs[idx] = { bars = {} }
+	end
+	if idx == ns.GetEffectiveSpecIndex() and ns.ClearAllOocOccupied then
+		ns.ClearAllOocOccupied()
 	end
 end

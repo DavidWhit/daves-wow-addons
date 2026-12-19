@@ -1,5 +1,5 @@
 -- daves_plater / Media.lua
--- Font registry (14 bundled non-serif OFL/Apache + 3 kept WoW client + optional LibSharedMedia-3.0;
+-- Font registry (17 bundled non-serif OFL/Apache + 3 kept WoW client + optional LibSharedMedia-3.0;
 -- house rule: never include serif fonts), handcrafted TGA bar textures, brass 3-sliced pill buttons,
 -- and Dave's HUD dialog chrome.
 
@@ -39,7 +39,7 @@ for _, item in ipairs(ns.BAR_TEXTURES) do
 end
 
 ns.BUILTIN_FONTS = {
-	-- 14 bundled static non-serif SIL OFL / Apache 2.0 combat & nameplate fonts (never include serif fonts)
+	-- 17 bundled static non-serif SIL OFL / Apache 2.0 combat & nameplate fonts (never include serif fonts)
 	{ key = "barlow_bold", label = "Barlow Condensed", path = FONTS_DIR .. "BarlowCondensed-Bold.ttf", group = "Custom" },
 	{ key = "bebas", label = "Bebas Neue", path = FONTS_DIR .. "BebasNeue-Regular.ttf", group = "Custom" },
 	{ key = "fjalla", label = "Fjalla One", path = FONTS_DIR .. "FjallaOne-Regular.ttf", group = "Custom" },
@@ -47,12 +47,15 @@ ns.BUILTIN_FONTS = {
 	{ key = "kanit", label = "Kanit Bold", path = FONTS_DIR .. "Kanit-Bold.ttf", group = "Custom" },
 	{ key = "russo", label = "Russo One", path = FONTS_DIR .. "RussoOne-Regular.ttf", group = "Custom" },
 	{ key = "chakra", label = "Chakra Petch", path = FONTS_DIR .. "ChakraPetch-Bold.ttf", group = "Custom" },
+	{ key = "orbitron", label = "Orbitron Future", path = FONTS_DIR .. "Orbitron-Bold.ttf", group = "Custom" },
 	{ key = "anton", label = "Anton Impact", path = FONTS_DIR .. "Anton-Regular.ttf", group = "Custom" },
 	{ key = "archivo", label = "Archivo Black", path = FONTS_DIR .. "ArchivoBlack-Regular.ttf", group = "Custom" },
 	{ key = "bangers", label = "Bangers Comic", path = FONTS_DIR .. "Bangers-Regular.ttf", group = "Custom" },
 	{ key = "luckiest", label = "Luckiest Guy", path = FONTS_DIR .. "LuckiestGuy-Regular.ttf", group = "Custom" },
+	{ key = "dynapuff", label = "DynaPuff Bubble", path = FONTS_DIR .. "DynaPuff-Bold.ttf", group = "Custom" },
 	{ key = "marker", label = "Permanent Marker", path = FONTS_DIR .. "PermanentMarker-Regular.ttf", group = "Custom" },
 	{ key = "fugaz", label = "Fugaz One", path = FONTS_DIR .. "FugazOne-Regular.ttf", group = "Custom" },
+	{ key = "silkscreen", label = "Silkscreen Pixel", path = FONTS_DIR .. "Silkscreen-Regular.ttf", group = "Custom" },
 	{ key = "jetbrains", label = "JetBrains Mono", path = FONTS_DIR .. "JetBrainsMono-Bold.ttf", group = "Custom" },
 	-- 3 kept WoW: Forever client fonts
 	{ key = "friz", label = "Friz Quadrata", path = "Fonts\\FRIZQT__.TTF", group = "WoW" },

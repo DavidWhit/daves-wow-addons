@@ -1915,6 +1915,8 @@ def render_data_lua(
     zone_dungeons: dict[int, list[dict]],
     reward_item_names: dict[int, str],
     boss_drops: dict[int, dict[str, list[int]]],
+    dungeon_boe: dict[int, list[int]],
+    item_meta: dict[int, tuple[int, int, int]],
     world_drops: list[tuple[int, str, list[int], str, int]],
     stamp: str,
     ref: str,
@@ -2020,10 +2022,24 @@ def render_data_lua(
             for k in range(0, len(flat), 2)
             if flat[k] in reward_item_names
         }
+        | {
+            flat[k]
+            for flat in dungeon_boe.values()
+            for k in range(0, len(flat), 2)
+            if flat[k] in reward_item_names
+        }
         | {row[0] for row in world_drops if row[0] in reward_item_names}
     )
     for iid in used_iids:
         lines.append(f"  [{iid}] = {lua_str(reward_item_names[iid])},")
+    lines.append("},")
+
+    lines.append("imeta = {")
+    for iid, (ilvl, rlvl, cls_mask) in sorted(item_meta.items()):
+        if cls_mask > 0:
+            lines.append(f"  [{iid}] = {{{ilvl},{rlvl},{cls_mask}}},")
+        else:
+            lines.append(f"  [{iid}] = {{{ilvl},{rlvl}}},")
     lines.append("},")
 
     lines.append("zones = {")
@@ -2059,6 +2075,11 @@ def render_data_lua(
         for boss_name, flat in inst_tbl.items():
             lines.append(f"    [{lua_str(boss_name)}] = {num_list(flat)},")
         lines.append("  },")
+    lines.append("},")
+
+    lines.append("dungeonBoe = {")
+    for inst_id, flat in sorted(dungeon_boe.items()):
+        lines.append(f"  [{inst_id}] = {num_list(flat)},")
     lines.append("},")
 
     lines.append("}")
@@ -2198,6 +2219,15 @@ def main(argv: list[str]) -> None:
         for iid, nm in boss_item_names.items():
             reward_item_names.setdefault(iid, nm)
 
+        dungeon_boe, boe_item_names, boe_stats = boss_loot.build_dungeon_boe(
+            qdb_root, wowaddons_dir, npcs, items, item_drops, dungeons, FOREVER_DUNGEONS,
+            boss_drops, dict_to_list, BAD_NAME_RX,
+        )
+        for iid, nm in boe_item_names.items():
+            reward_item_names.setdefault(iid, nm)
+
+        item_meta = boss_loot.build_item_meta(items, boss_drops, dungeon_boe)
+
         world_drops, wd_item_names, wd_stats = boss_loot.build_world_drops(
             qdb_root, npcs, items, item_drops, area_to_uimap, zone_levels, dict_to_list, BAD_NAME_RX
         )
@@ -2210,7 +2240,7 @@ def main(argv: list[str]) -> None:
         os.makedirs(out_dir, exist_ok=True)
         render_data_lua(
             pins, zone_levels, zone_gathering, zone_dungeons, reward_item_names,
-            boss_drops, world_drops, stamp, args["Ref"], out_lua,
+            boss_drops, dungeon_boe, item_meta, world_drops, stamp, args["Ref"], out_lua,
         )
         write_companion_meta(qdb_root, addon_dir, out_dir, ver_date)
 
@@ -2236,7 +2266,9 @@ def main(argv: list[str]) -> None:
             f"(wb={wd_stats.get('wd_wb', 0)}, we={wd_stats.get('wd_we', 0)}, ev={wd_stats.get('wd_ev', 0)}, "
             f"pet={wd_stats.get('wd_pet', 0)}, rec={wd_stats.get('wd_rec', 0)}, mat={wd_stats.get('wd_mat', 0)}), "
             f"{n0(boss_stats['boss_loot_bosses'])}/{n0(boss_stats['boss_loot_total'])} dungeon bosses across "
-            f"{n0(boss_stats['boss_loot_insts'])} instances with {n0(boss_stats['boss_loot_items'])} drops).",
+            f"{n0(boss_stats['boss_loot_insts'])} instances with {n0(boss_stats['boss_loot_items'])} drops, "
+            f"{n0(boe_stats['boe_items'])} dungeon BoE/trash drops across {n0(boe_stats['boe_insts'])} instances, "
+            f"{n0(len(item_meta))} item metadata rows).",
             flush=True,
         )
         for idx, c in enumerate(CATEGORIES, start=1):

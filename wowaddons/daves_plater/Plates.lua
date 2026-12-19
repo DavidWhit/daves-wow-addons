@@ -336,6 +336,7 @@ local function ReleaseOverlay(overlay)
 	overlay.crest:Hide()
 	overlay.quest:Hide()
 	overlay.raidIcon:Hide()
+	overlay.raidIcon:SetTexCoord(0, 1, 0, 1)
 	overlay.execGlow:SetAlpha(0)
 	overlay.execTick:Hide()
 	overlay:ClearAllPoints()
@@ -373,6 +374,46 @@ local function ComputeUnitLayout(overlay)
 	overlay.baseW = ns.Clamp(w, 64, 280)
 	overlay.baseH = ns.Clamp(h, 6, 36)
 	return overlay.baseW, overlay.baseH, nameSz, hpSz
+end
+
+local RAID_ICON_ROWS, RAID_ICON_COLS = 4, 4
+
+local function PositionSideBadges(overlay)
+	local db = ns.db
+	if not (overlay and db) then return end
+
+	overlay.crest:ClearAllPoints()
+	if overlay.arrowL:IsShown() then
+		overlay.crest:SetPoint("RIGHT", overlay.arrowL, "LEFT", -1, 0)
+	else
+		overlay.crest:SetPoint("RIGHT", overlay, "LEFT", -2, 0)
+	end
+
+	overlay.quest:ClearAllPoints()
+	if overlay.arrowR:IsShown() then
+		overlay.quest:SetPoint("LEFT", overlay.arrowR, "RIGHT", 1, 0)
+	else
+		overlay.quest:SetPoint("LEFT", overlay, "RIGHT", 2, 0)
+	end
+
+	local rSz = ns.Clamp(db.enemyNpc.raidIconSize or 20, 12, 34)
+	overlay.raidIcon:SetSize(rSz, rSz)
+	overlay.raidIcon:ClearAllPoints()
+	local rPos = db.enemyNpc.raidIconPos or "top"
+	if rPos == "left" then
+		local leftAnchor = overlay.crest:IsShown() and overlay.crest or (overlay.arrowL:IsShown() and overlay.arrowL or overlay)
+		local gap = (leftAnchor == overlay) and -4 or -2
+		overlay.raidIcon:SetPoint("RIGHT", leftAnchor, "LEFT", gap, 0)
+	elseif rPos == "right" then
+		local rightAnchor = overlay.quest:IsShown() and overlay.quest or (overlay.arrowR:IsShown() and overlay.arrowR or overlay)
+		local gap = (rightAnchor == overlay) and 4 or 2
+		overlay.raidIcon:SetPoint("LEFT", rightAnchor, "RIGHT", gap, 0)
+	else
+		local npos = db.enemyNpc.namePos or "top"
+		local topAnchor = (overlay.nameOnly or npos == "top") and overlay.nameText or overlay
+		local rY = (db.aurasEnabled and db.auraAnchor ~= "bottom" and not overlay.nameOnly) and ((db.auraHeight or 18) + 8) or 4
+		overlay.raidIcon:SetPoint("BOTTOM", topAnchor, "TOP", 0, rY)
+	end
 end
 
 function ns.StyleOverlay(overlay)
@@ -477,19 +518,8 @@ function ns.StyleOverlay(overlay)
 		overlay.auraHolder:SetPoint("BOTTOM", topAnchor, "TOP", 0, 4)
 	end
 
-	-- Raid icon size & position (offset cleanly above aura row when top-anchored)
-	local rSz = ns.Clamp(db.enemyNpc.raidIconSize or 20, 12, 34)
-	overlay.raidIcon:SetSize(rSz, rSz)
-	overlay.raidIcon:ClearAllPoints()
-	local rPos = db.enemyNpc.raidIconPos or "top"
-	if rPos == "left" then
-		overlay.raidIcon:SetPoint("RIGHT", overlay, "LEFT", -6, 0)
-	elseif rPos == "right" then
-		overlay.raidIcon:SetPoint("LEFT", overlay, "RIGHT", 6, 0)
-	else
-		local rY = (db.aurasEnabled and db.auraAnchor ~= "bottom" and not overlay.nameOnly) and ((db.auraHeight or 18) + 8) or 4
-		overlay.raidIcon:SetPoint("BOTTOM", topAnchor, "TOP", 0, rY)
-	end
+	-- Side badges & raid icon size/position (clears target arrows, crest, quest badge, and top aura row)
+	PositionSideBadges(overlay)
 
 	SyncOverlayFrameLevels(overlay)
 	ns.StylePlateCastBar(overlay)
@@ -687,22 +717,30 @@ end
 local function UpdateQuestIcon(overlay, unit)
 	if overlay.hiddenUnit or overlay.nameOnly then
 		overlay.quest:Hide()
+		PositionSideBadges(overlay)
 		return
 	end
 	local db = ns.db
 	local showQuest = overlay.isFriend and db.friendlyNpc.showQuestIcon or ((not overlay.isFriend) and db.enemyNpc.showQuestIcon)
 	overlay.quest:SetShown(showQuest == true and ns.IsQuestUnit(unit))
+	PositionSideBadges(overlay)
 end
 
 local function UpdateRaidIcon(overlay, unit)
-	if overlay.hiddenUnit then
+	if overlay.hiddenUnit or not unit then
 		overlay.raidIcon:Hide()
 		return
 	end
 	if ns.db.enemyNpc.showRaidIcon then
+		-- GetRaidTargetIndex is SecretReturns=true on Forever (nil if unmarked, secret 1..8 if marked);
+		-- SetSpriteSheetCell accepts tainted secret cell indices directly without inspecting them.
 		local idx = GetRaidTargetIndex(unit)
-		if ns.IsNotSecret(idx) then
-			SetRaidTargetIconTexture(overlay.raidIcon, idx)
+		if idx ~= nil then
+			if overlay.raidIcon.SetSpriteSheetCell then
+				overlay.raidIcon:SetSpriteSheetCell(idx, RAID_ICON_ROWS, RAID_ICON_COLS)
+			elseif SetRaidTargetIconTexture then
+				SetRaidTargetIconTexture(overlay.raidIcon, idx)
+			end
 			overlay.raidIcon:Show()
 			return
 		end
@@ -865,19 +903,7 @@ local function UpdateTargetState(overlay, unit)
 	end
 
 	RefreshHighlightBorders(overlay, unit)
-
-	overlay.crest:ClearAllPoints()
-	if overlay.arrowL:IsShown() then
-		overlay.crest:SetPoint("RIGHT", overlay.arrowL, "LEFT", -1, 0)
-	else
-		overlay.crest:SetPoint("RIGHT", overlay, "LEFT", -2, 0)
-	end
-	overlay.quest:ClearAllPoints()
-	if overlay.arrowR:IsShown() then
-		overlay.quest:SetPoint("LEFT", overlay.arrowR, "RIGHT", 1, 0)
-	else
-		overlay.quest:SetPoint("LEFT", overlay, "RIGHT", 2, 0)
-	end
+	PositionSideBadges(overlay)
 
 	if targetChanged and db.castTargetOnly then
 		ns.UpdatePlateCast(overlay, unit, "TARGET_CHANGE")

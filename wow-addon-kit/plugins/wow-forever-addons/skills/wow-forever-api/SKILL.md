@@ -126,6 +126,7 @@ Looked up for daves_frames (a target frame) in `Blizzard_APIDocumentationGenerat
 | Aura stacks | `C_UnitAuras.GetAuraApplicationDisplayCount(u, id, 2, 99)` → string ("" below 2) into `SetText` | |
 | Dispel colour | `C_UnitAuras.GetAuraDispelTypeColor(u, id, colorCurve)` with a `C_CurveUtil.CreateColorCurve()` keyed by dispel type ID | Untainted-only arguments; read `auraData.dispelName` when it isn't secret instead |
 | Unit 2D portrait | `SetPortraitTexture(tex, u)` (leave 3rd arg `disableMasking` omitted/`false`; oversize `tex` slightly and crop with `MaskTexture`) | Passing `true` unmasks the engine's shared per-unit portrait texture in VRAM and puts a dark `#000E21` square behind Blizzard's stock unit frames |
+| Raid target icons | `local idx = GetRaidTargetIndex(u)` (`SecretReturns = true`) → `if idx ~= nil then tex:SetSpriteSheetCell(idx, 4, 4); tex:Show() end` | `nil` is never secret; never guard `idx` with `not issecretvalue(idx)` (rejects every marker). `SetSpriteSheetCell` is `AllowedWhenTainted` (`cell: ConditionalSecret = true`) on `Interface\TargetingFrame\UI-RaidTargetingIcons`; reset `SetTexCoord(0, 1, 0, 1)` on pooled texture release |
 | Player movement | `IsPlayerMoving()`, `GetPlayerFacing()` (nil in instances) | |
 
 ## Other Midnight/Forever restrictions
@@ -164,6 +165,8 @@ setting:SetValueChangedCallback(function() ... end)
 Settings.RegisterAddOnCategory(category)
 Settings.OpenToCategory(category:GetID())
 ```
+
+**Settings panel taint rule (`taint-settings-search`):** When adding a button row with `CreateSettingsButtonInitializer(name, buttonText, onClick, tooltip, false)`, always pass **`false`** for `addSearchTags` and register via **`Settings.RegisterInitializer(category, init)`** (never `addSearchTags = true` and never `layout:AddInitializer(init)`). Never call `CreateSettingsCheckboxWithButtonInitializer`, `CreateSettingsCheckboxSliderInitializer`, or initializer mutators (`:AddSearchTags`, `:AddShownPredicate`, `:SetSearchIgnoredInLayout`, `:AddMirroredInitializer`, `:SetParentInitializer`) from addon code — writing search/visibility metadata outside `SettingsInbound`'s secure `AttributeDelegate` taints `SettingsPanel:FindInitializersMatchingSearchText` whenever the player uses the `Esc > Options` search box, tainting Blizzard's Action Bars / Status Text controls and breaking Edit Mode layout switching.
 
 The Addon Compartment (minimap addon menu) loads on the mainline family, which includes Forever. Add `## AddonCompartmentFunc: GlobalFunctionName` to the TOC.
 

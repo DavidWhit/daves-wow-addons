@@ -1423,6 +1423,8 @@ end
 
 function S.BuildNow(parent, artLevel, range, iconLevel)
 	if root then return end
+	S.artLevel = artLevel
+	S.artRange = range
 	S.artTop = artLevel + range             -- (the top of the art: Extras.lua lifts Questie's icons above it)
 	S.iconLevel = iconLevel                 -- (OpenMap's icons: Questie's quest icons go over them, Extras.lua)
 	W, H = ArtSize(WORLD)
@@ -1747,6 +1749,23 @@ end
 -- (built all through: a build over frames has its root long before it's done)
 function S.IsBuilt() return S.built == true end
 function S.Root() return S.built and root or nil end   -- (Extras.lua's keep-warm: the files shown on it)
+function S.PinRoot() return S.built and pinRoot or nil end
+function S.LiveArtTop()
+	local top = S.artTop or 0
+	if root and root.GetFrameLevel then
+		local rl = root:GetFrameLevel()
+		if type(rl) == "number" and not issecretvalue(rl) then
+			top = math.max(top, rl + (S.artRange or 80))
+		end
+	end
+	if S.closeLayers and S.closeLayers.grain and S.closeLayers.grain.GetFrameLevel then
+		local gl = S.closeLayers.grain:GetFrameLevel()
+		if type(gl) == "number" and not issecretvalue(gl) then
+			top = math.max(top, gl + 1)
+		end
+	end
+	return top
+end
 
 -- how much an underground city's own map covers the point (u, v) (0..1): Close.lua keeps
 -- the minimap off it, as the minimap there shows the surface (the ruins above the Undercity,
@@ -2889,7 +2908,7 @@ function Shade.Fog.Show(mapID, on)
 		if not Shade.Fog.root then
 			Shade.Fog.root = CreateFrame("Frame", nil, root)
 			Shade.Fog.root:SetAllPoints(root)
-			Shade.Fog.root:SetFrameLevel(S.artTop - 6)   -- (Shade.Hide's: over the minimap)
+			Shade.Fog.root:SetFrameLevel(S.LiveArtTop() - 6)   -- (Shade.Hide's: over the minimap)
 		end
 		local f = CreateFrame("Frame", nil, Shade.Fog.root)
 		f:SetAllPoints(root)
@@ -3061,7 +3080,7 @@ function Shade.Hide.Build(mapID, rects, un, grade)
 	if not S.minimapCover then
 		S.minimapCover = CreateFrame("Frame", nil, root)
 		S.minimapCover:SetAllPoints(root)
-		S.minimapCover:SetFrameLevel(S.artTop - 6)
+		S.minimapCover:SetFrameLevel(S.LiveArtTop() - 6)
 	end
 	local f = CreateFrame("Frame", nil, S.minimapCover)
 	f:SetAllPoints(root)
@@ -3375,6 +3394,7 @@ end
 local CULL = { margin = ns.ClientMaps and ns.ClientMaps.cullMargin or 0.35, keep = 0.1, zoom = 1.6 }
 function S.Cull(u0, v0, u1, v1)
 	if not root then return end
+	if not ns.Safe.Finite(u0, v0, u1, v1) or u1 <= u0 or v1 <= v0 then return end
 	local w, h = u1 - u0, v1 - v0
 	local box = cullBox
 	local keep = CULL.keep
@@ -3665,7 +3685,7 @@ function Shade.Places.Frame(e, how)
 	local x, y, w, h = b[1] * W, b[2] * H, (b[3] - b[1]) * W, (b[4] - b[2]) * H
 	local f = CreateFrame("Frame", nil, how == "hide" and tilesRoot or shadeRoot)
 	f:SetAllPoints(root)
-	f:SetFrameLevel(how == "hide" and S.artTop - 6 or shadeRoot:GetFrameLevel())
+	f:SetFrameLevel(how == "hide" and S.LiveArtTop() - 6 or shadeRoot:GetFrameLevel())
 	local mask = f:CreateMaskTexture()
 	mask:SetTexture(TEX .. "MapGapPlace\\" .. e.area, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
 	Record(mask, x, y, w, h)

@@ -95,6 +95,12 @@ local TAB_DEFS = {
 		icon = "tab_drops",
 		tip = "Browse and search all known Rare Spawn drops, World Bosses, BoE World Epics, World Events, Companion Pets, Recipes, and Trade drops labeled by zone.",
 	},
+	{
+		key = "items",
+		label = "Dungeon Items",
+		icon = "tab_items",
+		tip = "Browse dungeon & raid boss drops and BoE drops by class and equipment/weapon slot, sortable by level with instant search.",
+	},
 }
 
 ---------------------------------------------------------------------------
@@ -103,7 +109,7 @@ local TAB_DEFS = {
 local function SyncToolbarToggles()
 	local tab = (ns.db and ns.db.panelTab) or "layers"
 	local showTracked = tab == "tracker"
-	local showMinimal = tab ~= "gather" and tab ~= "drops"
+	local showMinimal = tab ~= "gather" and tab ~= "drops" and tab ~= "items"
 	if ui.trackedBtn then
 		ui.trackedBtn:SetShown(showTracked)
 		if ui.trackedBtn.SetToggleState then
@@ -128,6 +134,8 @@ local function SyncToolbarToggles()
 			wantHint = "Search materials or zones..."
 		elseif tab == "drops" then
 			wantHint = "Search rare & world drops, mobs, zones..."
+		elseif tab == "items" then
+			wantHint = "Search items, bosses, BoE, dungeons, slots..."
 		else
 			wantHint = SEARCH or "Search"
 		end
@@ -205,6 +213,18 @@ local function UpdateChromeLayout()
 	if ui.dropsBar and (searching or inDetails or tab ~= "drops") then
 		ui.dropsBar:Hide()
 	end
+	if ui.itemsClassBar and (searching or inDetails or tab ~= "items") then
+		ui.itemsClassBar:Hide()
+	end
+	if ui.itemsDungeonSelect and (searching or inDetails or tab ~= "items") then
+		if ui.itemsDungeonSelect.IsMenuOpen and ui.itemsDungeonSelect:IsMenuOpen() and ui.itemsDungeonSelect.CloseMenu then
+			ui.itemsDungeonSelect:CloseMenu()
+		end
+		ui.itemsDungeonSelect:Hide()
+	end
+	if ui.itemsSortBtn and (searching or inDetails or tab ~= "items") then
+		ui.itemsSortBtn:Hide()
+	end
 	if ui.zoneSelect and (searching or inDetails or tab ~= "zone") then
 		if ui.zoneSelect.IsMenuOpen and ui.zoneSelect:IsMenuOpen() and ui.zoneSelect.CloseMenu then
 			ui.zoneSelect:CloseMenu()
@@ -226,6 +246,7 @@ local function UpdateChromeLayout()
 	local focused = onBaseLayer and ((ns.Focused and ns.Focused()) or (clickQ ~= nil))
 	local gatherSearching = (not searching) and (tab == "gather") and (ns.GatherSearchText and ns.GatherSearchText() ~= "")
 	local dropsSearching = (not searching) and (tab == "drops") and (ns.DropsSearchText and ns.DropsSearchText() ~= "")
+	local itemsSearching = (not searching) and (tab == "items") and (ns.ItemsSearchText and ns.ItemsSearchText() ~= "")
 	if searching then
 		ui.layerBar:ClearAllPoints()
 		ui.layerBar:SetPoint("TOPLEFT", LIST_PAD, curY)
@@ -241,10 +262,15 @@ local function UpdateChromeLayout()
 		ui.layerBar.actionBtn.mode = "search"
 		ui.layerBar:Show()
 		curY = curY - 34
-	elseif gatherSearching or dropsSearching then
-		local tot = gatherSearching
-			and ((ns.GatherSearchCount and ns.GatherSearchCount()) or 0)
-			or ((ns.DropsSearchCount and ns.DropsSearchCount()) or 0)
+	elseif gatherSearching or dropsSearching or itemsSearching then
+		local tot
+		if gatherSearching then
+			tot = (ns.GatherSearchCount and ns.GatherSearchCount()) or 0
+		elseif dropsSearching then
+			tot = (ns.DropsSearchCount and ns.DropsSearchCount()) or 0
+		else
+			tot = (ns.ItemsSearchCount and ns.ItemsSearchCount()) or 0
+		end
 		ui.layerBar:ClearAllPoints()
 		ui.layerBar:SetPoint("TOPLEFT", LIST_PAD, curY)
 		ui.layerBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
@@ -422,6 +448,46 @@ local function UpdateChromeLayout()
 			end
 			ui.dropsBar:Show()
 			curY = curY - 26
+		end
+	elseif not searching and not inDetails and tab == "items" then
+		if ui.itemsClassBar then
+			local curCls = ns.DungeonItemsClass and ns.DungeonItemsClass() or "ALL"
+			ui.itemsClassBar:ClearAllPoints()
+			ui.itemsClassBar:SetPoint("TOPLEFT", LIST_PAD, curY)
+			ui.itemsClassBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			for _, btn in ipairs(ui.itemsClassBar.btns) do
+				btn:SetClassActive(btn.classKey == curCls)
+			end
+			if ui.itemsClassBar.LayoutPills then ui.itemsClassBar:LayoutPills() end
+			ui.itemsClassBar:Show()
+			curY = curY - 52
+		end
+		if ui.itemsDungeonSelect and ns.DungeonItemsDungeonState then
+			local selKey, selLabel = ns.DungeonItemsDungeonState()
+			ui.itemsDungeonKey = selKey
+			ui.itemsDungeonLabel = selLabel
+			ui.itemsDungeonSelect:ClearAllPoints()
+			ui.itemsDungeonSelect:SetPoint("TOPLEFT", LIST_PAD, curY)
+			if ui.itemsSortBtn then
+				local sMode, sAsc = "lvl", true
+				if ns.DungeonItemsSort then sMode, sAsc = ns.DungeonItemsSort() end
+				local arrow = sAsc and " ^" or " v"
+				local isLvl = sMode == "lvl"
+				ui.itemsSortBtn:ClearAllPoints()
+				ui.itemsSortBtn:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+				ui.itemsSortBtn:SetToggleState(isLvl, "Lvl" .. arrow, "Sort: Lvl")
+				ui.itemsSortBtn:Show()
+				ui.itemsDungeonSelect:SetPoint("TOPRIGHT", ui.itemsSortBtn, "TOPLEFT", -4, 0)
+			else
+				ui.itemsDungeonSelect:SetPoint("TOPRIGHT", -LIST_PAD, curY)
+			end
+			if ui.itemsDungeonSelect.OverrideText then
+				ui.itemsDungeonSelect:OverrideText(selLabel or "All Dungeons & Raids")
+			elseif ui.itemsDungeonSelect.SetText then
+				ui.itemsDungeonSelect:SetText(selLabel or "All Dungeons & Raids")
+			end
+			ui.itemsDungeonSelect:Show()
+			curY = curY - 28
 		end
 	end
 
@@ -1033,6 +1099,195 @@ local function ToolbarTogglePill(parent, width, onClick, getTip)
 		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
 	end)
 	return b
+end
+
+local function BuildItemsTabControls(content)
+	-- Class selector bar at the top of the Dungeon Items tab (2 rows x 5 class-colored beveled brass pills)
+	local bar = CreateFrame("Frame", nil, content)
+	ui.itemsClassBar = bar
+	bar:SetHeight(44)
+	bar.btns = {}
+	local cDefs = ns.ITEM_CLASS_DEFS or {}
+	for idx, cd in ipairs(cDefs) do
+		local cKey, cLbl, cTip = cd.key, cd.label, cd.tip
+		local cr, cg, cb = cd.r or 1, cd.g or 0.82, cd.b or 0.2
+		local b = CreateFrame("Button", nil, bar)
+		b:SetSize(88, 20)
+		b:RegisterForClicks("LeftButtonUp", "Button4Up")
+		b.frame = ns.AddBrassPillSlices(b, "BACKGROUND", 10, nil, 0.66, 0.80, 0.76, 0.68)
+		b.activeLine = b:CreateTexture(nil, "ARTWORK")
+		b.activeLine:SetHeight(2)
+		b.activeLine:SetPoint("BOTTOMLEFT", 8, 2)
+		b.activeLine:SetPoint("BOTTOMRIGHT", -8, 2)
+		b.activeLine:SetColorTexture(cr, cg, cb, 0.92)
+		b.activeLine:Hide()
+		b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		b.text:SetPoint("CENTER", 0, 0)
+		b.text:SetText(cLbl)
+		b.hl = ns.AddBrassPillSlices(b, "HIGHLIGHT", 10, "ADD", 0.32)
+		b.classKey = cKey
+		b.classIdx = idx
+		function b:SetClassActive(on)
+			if on then
+				self.frame:SetVertexColor(1, 0.96, 0.78, 1)
+				self.text:SetTextColor(cr, cg, cb, 1)
+				self.activeLine:Show()
+			else
+				self.frame:SetVertexColor(0.76, 0.72, 0.64, 0.64)
+				self.text:SetTextColor(cr * 0.68 + 0.16, cg * 0.68 + 0.16, cb * 0.68 + 0.16, 0.86)
+				self.activeLine:Hide()
+			end
+		end
+		b:SetScript("OnClick", function(_, button)
+			if button == "Button4" then
+				if ns.GoBack then ns.GoBack() end
+				return
+			end
+			if ns.DungeonItemsClass and ns.DungeonItemsClass() == cKey then return end
+			if ns.PushNavState then ns.PushNavState("items_class") end
+			if ns.SetDungeonItemsClass then ns.SetDungeonItemsClass(cKey) end
+		end)
+		b:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:AddLine(cKey == "ALL" and "All Classes" or (cLbl .. " Dungeon Gear"), cr, cg, cb)
+			GameTooltip:AddLine(cTip or "", 0.9, 0.9, 0.9, true)
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", GameTooltip_Hide)
+		b:SetScript("OnHide", function(self)
+			if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+		end)
+		bar.btns[#bar.btns + 1] = b
+	end
+	function bar:LayoutPills()
+		local w = SafeNum(self:GetWidth()) or 468
+		if w < 100 then w = 468 end
+		local cols = 5
+		local gap = 4
+		local pillW = math.max(56, math.floor((w - gap * (cols - 1)) / cols))
+		local rowGap = 4
+		for i, btn in ipairs(self.btns) do
+			local rowIdx = math.floor((i - 1) / cols)
+			local colIdx = (i - 1) % cols
+			local x = colIdx * (pillW + gap)
+			local y = -rowIdx * (20 + rowGap)
+			local bw = (colIdx == cols - 1) and math.max(pillW, math.floor(w - x)) or pillW
+			btn:SetSize(bw, 20)
+			btn:ClearAllPoints()
+			btn:SetPoint("TOPLEFT", self, "TOPLEFT", x, y)
+		end
+	end
+	bar:SetScript("OnSizeChanged", function(self)
+		if self:IsShown() then self:LayoutPills() end
+	end)
+	bar:Hide()
+
+	-- Dungeon / Raid filter dropdown below class pills
+	local dd = TryTemplate("DropdownButton", nil, content, "WowStyle1DropdownTemplate")
+	if dd and dd.SetupMenu then
+		dd:SetHeight(24)
+		dd:Hide()
+		if not InCombatLockdown() and dd.RegisterForMouse then
+			dd:RegisterForMouse("LeftButtonDown", "LeftButtonUp", "Button4Up")
+		end
+		dd:HookScript("OnMouseUp", function(_, button)
+			if button == "Button4" and ns.GoBack then ns.GoBack() end
+		end)
+		local function FormatDungItem(item)
+			local parts = {}
+			if item.lo and item.lo > 0 then
+				local hi = (item.hi and item.hi > 0) and item.hi or item.lo
+				local mid = math.floor((item.lo + hi) / 2)
+				local range = item.lo == hi and tostring(item.lo) or (item.lo .. "-" .. hi)
+				local hex = ns.DiffHex and ns.DiffHex(mid) or "ffd2b48c"
+				parts[#parts + 1] = ("|c%s[%s]|r"):format(hex, range)
+			end
+			parts[#parts + 1] = item.name or "Dungeon"
+			if item.zoneName and item.zoneName ~= "" then
+				parts[#parts + 1] = "|cff8c929c(" .. item.zoneName .. ")|r"
+			end
+			return table.concat(parts, " ")
+		end
+		local function IsSelectedItemsDung(key)
+			return (ui.itemsDungeonKey or "__all__") == key
+		end
+		local function OnPickItemsDung(key)
+			if (ui.itemsDungeonKey or "__all__") == key then return end
+			if ns.PushNavState then ns.PushNavState("items_dungeon") end
+			if ns.SelectDungeonItemsDungeon then ns.SelectDungeonItemsDungeon(key, true) end
+		end
+		dd:SetupMenu(function(_, root)
+			if root.SetScrollMode then root:SetScrollMode(380) end
+			root:CreateRadio("All Dungeons & Raids", IsSelectedItemsDung, OnPickItemsDung, "__all__")
+			local all = ns.AllDungeons and ns.AllDungeons() or {}
+			local hasDungs, hasRaids = false, false
+			for _, item in ipairs(all) do
+				if item.raid then hasRaids = true else hasDungs = true end
+			end
+			if hasDungs then
+				root:CreateDivider()
+				root:CreateTitle("Dungeons")
+				for _, item in ipairs(all) do
+					if not item.raid then
+						root:CreateRadio(FormatDungItem(item), IsSelectedItemsDung, OnPickItemsDung, item.key)
+					end
+				end
+			end
+			if hasRaids then
+				root:CreateDivider()
+				root:CreateTitle("Raids")
+				for _, item in ipairs(all) do
+					if item.raid then
+						root:CreateRadio(FormatDungItem(item), IsSelectedItemsDung, OnPickItemsDung, item.key)
+					end
+				end
+			end
+		end)
+		ui.itemsDungeonSelect = dd
+	else
+		local fb = TryTemplate("Button", nil, content, "UIPanelButtonTemplate") or CreateFrame("Button", nil, content)
+		fb:SetHeight(24)
+		if not fb.SetText then
+			fb.text = fb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fb.text:SetPoint("CENTER")
+			fb.SetText = function(_, t) fb.text:SetText(t) end
+		end
+		fb:RegisterForClicks("LeftButtonUp", "Button4Up")
+		fb:SetScript("OnClick", function(_, button)
+			if button == "Button4" then
+				if ns.GoBack then ns.GoBack() end
+				return
+			end
+			local all = ns.AllDungeons and ns.AllDungeons() or {}
+			if #all == 0 then return end
+			local nextKey = all[1].key
+			for idx, item in ipairs(all) do
+				if item.key == ui.itemsDungeonKey then
+					nextKey = all[idx + 1] and all[idx + 1].key or "__all__"
+					break
+				end
+			end
+			if ns.PushNavState then ns.PushNavState("items_dungeon") end
+			if ns.SelectDungeonItemsDungeon then ns.SelectDungeonItemsDungeon(nextKey) end
+		end)
+		fb:Hide()
+		ui.itemsDungeonSelect = fb
+	end
+
+	-- Quick level sort toggle pill beside the Dungeon filter dropdown
+	ui.itemsSortBtn = ToolbarTogglePill(content, 76, function()
+		if ns.ToggleDungeonItemsSort then ns.ToggleDungeonItemsSort("lvl") end
+	end, function()
+		local sMode, sAsc = "lvl", true
+		if ns.DungeonItemsSort then sMode, sAsc = ns.DungeonItemsSort() end
+		local dir = sAsc and "Low to High" or "High to Low"
+		if sMode == "lvl" then
+			return "Sort by Level (" .. dir .. ")", "Click to reverse level order.\nYou can also click Item, Boss / BoE, Lvl, or Drop column headers inside any slot."
+		end
+		return "Sort by Level", "Currently sorted by " .. sMode .. " (" .. dir .. ").\nClick to sort items by required/item level."
+	end)
+	ui.itemsSortBtn:SetHeight(24)
+	ui.itemsSortBtn:Hide()
 end
 
 function ns.InitPanel()
@@ -1679,6 +1934,8 @@ function ns.InitPanel()
 	ui.dungMapBtn:SetHeight(24)
 	ui.dungMapBtn:Hide()
 
+	BuildItemsTabControls(content)
+
 	ui.divider = content:CreateTexture(nil, "ARTWORK")
 	ui.divider:SetColorTexture(1, 1, 1, 0.14)
 	ui.divider:SetHeight(1)
@@ -1809,6 +2066,9 @@ function ns.InitPanel()
 		end
 		if ui.gatherSelect and ui.gatherSelect.IsMenuOpen and ui.gatherSelect:IsMenuOpen() and ui.gatherSelect.CloseMenu then
 			ui.gatherSelect:CloseMenu()
+		end
+		if ui.itemsDungeonSelect and ui.itemsDungeonSelect.IsMenuOpen and ui.itemsDungeonSelect:IsMenuOpen() and ui.itemsDungeonSelect.CloseMenu then
+			ui.itemsDungeonSelect:CloseMenu()
 		end
 		if ui.pinBtn then ui.pinBtn:SetActive(false) end
 		if ns.DisarmPinMode then ns.DisarmPinMode() end

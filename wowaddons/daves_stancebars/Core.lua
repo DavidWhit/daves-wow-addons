@@ -121,12 +121,12 @@ end
 ---------------------------------------------------------------------------
 local function PrintStatus()
 	if not ns.db then return end
-	local specIdx = ns.GetActiveSpecGroup and ns.GetActiveSpecGroup() or 1
-	local profileSpec = ns.GetEffectiveSpecIndex and ns.GetEffectiveSpecIndex() or 1
-	local formId = GetShapeshiftForm() or 0
-	local stanceName = ns.GetStanceName and ns.GetStanceName(formId) or ("Stance " .. formId)
+	local specIdx = ns.GetActiveSpecGroup()
+	local profileSpec = ns.GetEffectiveSpecIndex()
+	local formId = ns.GetActiveStance()
+	local stanceName = ns.GetStanceName(formId)
 	local enabledCount = 0
-	local profile = ns.GetSpecProfile and ns.GetSpecProfile(profileSpec)
+	local profile = ns.GetSpecProfile(profileSpec)
 	if profile and profile.bars then
 		for _, cfg in pairs(profile.bars) do
 			if cfg and cfg.enabled then enabledCount = enabledCount + 1 end
@@ -145,8 +145,7 @@ end
 SLASH_DAVES_STANCEBARS1 = "/stancebars"
 SLASH_DAVES_STANCEBARS2 = "/dsb"
 SlashCmdList["DAVES_STANCEBARS"] = function(msg)
-	local raw = (msg or ""):match("^%s*(.-)%s*$")
-	local cmd = raw:lower()
+	local cmd = (msg or ""):match("^%s*(.-)%s*$"):lower()
 	if cmd == "" or cmd == "config" or cmd == "ui" or cmd == "show" then
 		if ns.ToggleConfigUI then ns.ToggleConfigUI() end
 	elseif cmd == "options" or cmd == "settings" then

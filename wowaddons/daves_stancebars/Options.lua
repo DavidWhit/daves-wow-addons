@@ -19,22 +19,25 @@ function ns.NotifySettingChanged(key)
 	optState.syncingSettings = was
 end
 
-function ns:InitOptions()
+function ns.InitOptions()
 	if optState.category then return end
 	if not (Settings and Settings.RegisterVerticalLayoutCategory) then return end
 
-	local category, layout = Settings.RegisterVerticalLayoutCategory("Dave's Stance Bars")
+	local category = Settings.RegisterVerticalLayoutCategory("Dave's Stance Bars")
 	optState.category = category
 
-	if layout and CreateSettingsButtonInitializer then
-		layout:AddInitializer(CreateSettingsButtonInitializer(
+	-- IMPORTANT (Forever taint rule): keep addSearchTags = false and register via Settings.RegisterInitializer
+	-- so initializer.searchTags is never written outside SettingsInbound's secure AttributeDelegate
+	-- (otherwise searching in Esc > Options taints Blizzard's search-result controls and breaks Edit Mode).
+	if Settings.RegisterInitializer and CreateSettingsButtonInitializer then
+		Settings.RegisterInitializer(category, CreateSettingsButtonInitializer(
 			"Stance Bar Configurator",
 			"Open /stancebars",
 			function()
 				if ns.OpenConfigUI then ns.OpenConfigUI() end
 			end,
 			"Open the Dave's Stance Bars window to pick which bars swap, assign backing pages, and save/edit per-stance skill layouts.",
-			true
+			false
 		))
 	end
 
@@ -69,7 +72,10 @@ function ns:InitOptions()
 		"Separate Dual Spec profiles (Primary / Secondary)",
 		"Store independent stance bar mappings and saved skill layouts for Primary Spec and Secondary Spec.",
 		true,
-		function() ns.RebuildDriver() end
+		function()
+			if ns.SyncViewedSpec then ns.SyncViewedSpec() end
+			ns.RebuildDriver()
+		end
 	)
 
 	AddBool(
@@ -89,7 +95,7 @@ function ns:InitOptions()
 	Settings.RegisterAddOnCategory(category)
 end
 
-function ns:OpenOptions()
+function ns.OpenOptions()
 	if InCombatLockdown() then
 		ns.Print("Cannot open Blizzard Settings during combat; opening /stancebars instead.")
 		if ns.OpenConfigUI then ns.OpenConfigUI() end

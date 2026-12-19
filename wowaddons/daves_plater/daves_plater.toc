@@ -2,7 +2,7 @@
 ## Title: Dave Plater
 ## Notes: Optimized WoW: Forever nameplates with full Plater-style customization in Dave's HUD look and feel.
 ## Author: davidwhit5
-## Version: 0.2.5
+## Version: 0.2.8
 ## IconTexture: Interface\Icons\INV_Shield_06
 ## SavedVariables: daves_platerDB
 ## SavedVariablesPerCharacter: daves_platerCharDB

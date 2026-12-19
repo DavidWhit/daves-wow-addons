@@ -1,8 +1,8 @@
 """Download static non-serif SIL OFL / Apache 2.0 combat & UI fonts into daves_battletext and daves_plater.
 
 House rule: NEVER include serif fonts. Keep only crisp sans-serif, condensed,
-geometric, comic/brush display, and monospace fonts suitable for combat text
-and nameplates.
+geometric, futuristic, bubble, comic/brush display, retro pixel, and monospace
+fonts suitable for combat text and nameplates.
 """
 
 from __future__ import annotations
@@ -22,8 +22,10 @@ TARGETS = [
 GF = "https://raw.githubusercontent.com/google/fonts/main/ofl"
 AP = "https://raw.githubusercontent.com/google/fonts/main/apache"
 JB = "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf"
+DP = "https://raw.githubusercontent.com/googlefonts/dynapuff/main/fonts/ttf"
+OR = "https://raw.githubusercontent.com/theleagueof/orbitron/master"
 
-# 14 curated static non-serif fonts (never include serif fonts)
+# 17 curated static non-serif fonts (never include serif fonts)
 FONTS = [
     ("BebasNeue-Regular.ttf", f"{GF}/bebasneue/BebasNeue-Regular.ttf", "Bebas Neue", "SIL OFL 1.1"),
     ("BarlowCondensed-Bold.ttf", f"{GF}/barlowcondensed/BarlowCondensed-Bold.ttf", "Barlow Condensed Bold", "SIL OFL 1.1"),
@@ -32,12 +34,15 @@ FONTS = [
     ("Kanit-Bold.ttf", f"{GF}/kanit/Kanit-Bold.ttf", "Kanit Bold", "SIL OFL 1.1"),
     ("RussoOne-Regular.ttf", f"{GF}/russoone/RussoOne-Regular.ttf", "Russo One", "SIL OFL 1.1"),
     ("ChakraPetch-Bold.ttf", f"{GF}/chakrapetch/ChakraPetch-Bold.ttf", "Chakra Petch Bold", "SIL OFL 1.1"),
+    ("Orbitron-Bold.ttf", f"{OR}/Orbitron%20Bold.ttf", "Orbitron Bold", "SIL OFL 1.1"),
     ("Anton-Regular.ttf", f"{GF}/anton/Anton-Regular.ttf", "Anton", "SIL OFL 1.1"),
     ("ArchivoBlack-Regular.ttf", f"{GF}/archivoblack/ArchivoBlack-Regular.ttf", "Archivo Black", "SIL OFL 1.1"),
     ("Bangers-Regular.ttf", f"{GF}/bangers/Bangers-Regular.ttf", "Bangers", "SIL OFL 1.1"),
     ("LuckiestGuy-Regular.ttf", f"{AP}/luckiestguy/LuckiestGuy-Regular.ttf", "Luckiest Guy", "Apache 2.0"),
+    ("DynaPuff-Bold.ttf", f"{DP}/DynaPuff-Bold.ttf", "DynaPuff Bold", "SIL OFL 1.1"),
     ("PermanentMarker-Regular.ttf", f"{AP}/permanentmarker/PermanentMarker-Regular.ttf", "Permanent Marker", "Apache 2.0"),
     ("FugazOne-Regular.ttf", f"{GF}/fugazone/FugazOne-Regular.ttf", "Fugaz One", "SIL OFL 1.1"),
+    ("Silkscreen-Regular.ttf", f"{GF}/silkscreen/Silkscreen-Regular.ttf", "Silkscreen", "SIL OFL 1.1"),
     ("JetBrainsMono-Bold.ttf", f"{JB}/JetBrainsMono-Bold.ttf", "JetBrains Mono Bold", "SIL OFL 1.1"),
 ]
 
@@ -102,7 +107,7 @@ def main() -> None:
         notice = (
             "# Bundled Combat & UI Fonts (SIL OFL 1.1 / Apache 2.0)\n\n"
             "All `.ttf` fonts in this folder are static non-serif builds (house rule: never include serif fonts) "
-            "sourced from official open-source repositories (`google/fonts` and `JetBrains/JetBrainsMono`):\n\n"
+            "sourced from official open-source repositories (`google/fonts`, `googlefonts/dynapuff`, `theleagueof/orbitron`, and `JetBrains/JetBrainsMono`):\n\n"
             + "\n".join(f"- **{display}** (`{fname}`) -- {lic}" for fname, _, display, lic in FONTS)
             + "\n"
         )

@@ -34,7 +34,7 @@ local state = {
 	pinsOfQuest = nil, pinsByTitle = nil, questPinsByTitle = nil, isMultiStepTitle = nil,
 	syncedDone = false, inLogStale = true, rewardRefreshQueued = false,
 	qlogPending = false, qlogDirty = false,
-	liveXP = {}, reqReward = {}, pendReward = {}, mergedRew = {}, reqItem = {}, pendItem = {},
+	liveXP = {}, reqReward = {}, pendReward = {}, mergedRew = {}, reqItem = {}, pendItem = {}, failedItem = {},
 	chainCache = {}, worthCache = {}, dungQuestSet = nil, dungByNorm = nil,
 	groupQuestCount = {}, groupObserved = {}, groupVisibleExtra = {}, groupVisibleExtraN = 0,
 	groupScanUnits = {}, groupPollSeen = {}, groupWasInGroup = false, groupCacheAt = 0,
@@ -1127,31 +1127,56 @@ local function BuildItemSubLabel(typeLabel, iLvl)
 	return hasType and typeLabel or ""
 end
 
-function ns.ItemDisplay(itemID)
-	local data = ns.DATA
-	if type(itemID) ~= "number" or itemID <= 0 or issecretvalue(itemID) then return nil end
-	local name, link, quality, iLvl, _, itemType, itemSubType, _, equipLoc, icon, _, classID, subclassID = C_Item.GetItemInfo(itemID)
-	if type(name) == "string" and not issecretvalue(name) and name ~= "" then
-		local q = (type(quality) == "number" and not issecretvalue(quality)) and quality or 1
-		local safeLink = (type(link) == "string" and not issecretvalue(link)) and link or nil
-		local safeIcon = (icon and not issecretvalue(icon)) and icon or 134400
-		local safeLvl = (type(iLvl) == "number" and not issecretvalue(iLvl) and iLvl > 1) and iLvl or nil
-		local typeLabel = BuildItemTypeLabel(equipLoc, itemType, itemSubType, classID, subclassID)
-		return name, QUALITY_HEX[q] or "ffffffff", safeIcon, BuildItemSubLabel(typeLabel, safeLvl), safeLink, typeLabel, safeLvl
+function ns.ItemLoadFailed(itemID)
+	return (type(itemID) == "number" and not issecretvalue(itemID) and state.failedItem[itemID] == true) == true
+end
+
+function ns.RequestItemData(itemID)
+	if type(itemID) ~= "number" or itemID <= 0 or issecretvalue(itemID) then return false end
+	if state.failedItem[itemID] then return false end
+	if C_Item and C_Item.IsItemDataCachedByID and C_Item.IsItemDataCachedByID(itemID) == true then
+		return false
 	end
-	if C_Item.RequestLoadItemDataByID and not state.reqItem[itemID] then
+	if C_Item and C_Item.RequestLoadItemDataByID and not state.reqItem[itemID] then
 		state.reqItem[itemID], state.pendItem[itemID] = true, true
 		ns.events:RegisterEvent("ITEM_DATA_LOAD_RESULT")
 		C_Item.RequestLoadItemDataByID(itemID)
+		return true
+	end
+	return false
+end
+
+function ns.ItemDisplay(itemID, noRequest)
+	local data = ns.DATA
+	if type(itemID) ~= "number" or itemID <= 0 or issecretvalue(itemID) then return nil end
+	local cached = (not (C_Item and C_Item.IsItemDataCachedByID)) or (C_Item.IsItemDataCachedByID(itemID) == true)
+	if cached then
+		local name, link, quality, iLvl, reqLvl, itemType, itemSubType, _, equipLoc, icon, _, classID, subclassID, bindType = C_Item.GetItemInfo(itemID)
+		if type(name) == "string" and not issecretvalue(name) and name ~= "" then
+			local q = (type(quality) == "number" and not issecretvalue(quality)) and quality or 1
+			local safeLink = (type(link) == "string" and not issecretvalue(link)) and link or nil
+			local safeIcon = (icon and not issecretvalue(icon)) and icon or 134400
+			local safeLvl = (type(iLvl) == "number" and not issecretvalue(iLvl) and iLvl > 1) and iLvl or nil
+			local safeReq = (type(reqLvl) == "number" and not issecretvalue(reqLvl) and reqLvl > 0) and reqLvl or nil
+			local safeBind = (type(bindType) == "number" and not issecretvalue(bindType)) and bindType or nil
+			local typeLabel = BuildItemTypeLabel(equipLoc, itemType, itemSubType, classID, subclassID)
+			return name, QUALITY_HEX[q] or "ffffffff", safeIcon, BuildItemSubLabel(typeLabel, safeLvl), safeLink, typeLabel, safeLvl, safeReq, safeBind
+		end
+	end
+	if not noRequest and not state.failedItem[itemID] then
+		ns.RequestItemData(itemID)
 	end
 	local _, instType, subT, eqLoc, instIcon, instClass, instSub = C_Item.GetItemInfoInstant(itemID)
-	local q = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(itemID)
+	local q = (cached and C_Item.GetItemQualityByID) and C_Item.GetItemQualityByID(itemID) or nil
 	local hex = (type(q) == "number" and not issecretvalue(q) and QUALITY_HEX[q]) or "ffe8d8a8"
 	local fallbackName = (data and data.iname and data.iname[itemID]) or ("Item #" .. itemID)
 	local safeIcon = (instIcon and not issecretvalue(instIcon)) and instIcon
-		or (C_Item.GetItemIconByID and C_Item.GetItemIconByID(itemID)) or 134400
+		or (cached and C_Item.GetItemIconByID and C_Item.GetItemIconByID(itemID)) or 134400
 	local typeLabel = BuildItemTypeLabel(eqLoc, instType, subT, instClass, instSub)
-	return fallbackName, hex, safeIcon, BuildItemSubLabel(typeLabel, nil), nil, typeLabel, nil
+	local meta = data and data.imeta and data.imeta[itemID]
+	local fbLvl = (meta and type(meta[1]) == "number" and meta[1] > 1) and meta[1] or nil
+	local fbReq = (meta and type(meta[2]) == "number" and meta[2] > 0) and meta[2] or nil
+	return fallbackName, hex, safeIcon, BuildItemSubLabel(typeLabel, fbLvl), nil, typeLabel, fbLvl, fbReq, nil
 end
 
 function ns.FormatRewardSummary(ids, maxShown)
@@ -1960,8 +1985,14 @@ function ns:ITEM_DATA_LOAD_RESULT(itemID, success)
 	if not (itemID and not issecretvalue(itemID) and state.pendItem[itemID]) then return end
 	state.pendItem[itemID] = nil
 	if not next(state.pendItem) then ns.events:UnregisterEvent("ITEM_DATA_LOAD_RESULT") end
-	if success and not issecretvalue(success) then
-		QueueItemDisplayRefresh()
+	if not issecretvalue(success) then
+		if success then
+			state.failedItem[itemID] = nil
+			QueueItemDisplayRefresh()
+		elseif success == false then
+			state.failedItem[itemID] = true
+			QueueItemDisplayRefresh()
+		end
 	end
 end
 

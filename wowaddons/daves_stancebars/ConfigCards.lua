@@ -1,6 +1,6 @@
 -- daves_stancebars / ConfigCards.lua
 -- Reusable UI primitives, interactive 12-slot action strips, and pooled stance cards
--- used by ConfigUI.lua. Pure 7-bit ASCII strings and UTF-8 safe label truncation.
+-- used by ConfigUI.lua. Pure 7-bit ASCII strings, single-bind dropdown menus, and UTF-8 safe labels.
 
 local _, ns = ...
 
@@ -8,7 +8,7 @@ local CARD_W = 638
 local CARD_H = 116
 local SLOT_SIZE = 40
 local SLOT_GAP = 10
-local PAGE_SLOT_COUNT = 12
+local PAGE_SLOT_COUNT = ns.PAGE_SLOT_COUNT or 12
 
 ns.CARD_LAYOUT = {
 	CARD_W = CARD_W,
@@ -19,50 +19,54 @@ ns.CARD_LAYOUT = {
 ---------------------------------------------------------------------------
 -- Shared UI Primitives
 ---------------------------------------------------------------------------
+local function SetBorderColor(self, r, g, b, a)
+	local edges = self._borderEdges
+	if not edges then return end
+	for i = 1, 4 do
+		edges[i]:SetColorTexture(r, g, b, a)
+	end
+end
+
+function ns.AttachPixelBorder(frame, layer, r, g, b, a)
+	local drawLayer = layer or "BORDER"
+	local cr, cg, cb, ca = r or 0.45, g or 0.36, b or 0.18, a or 0.70
+
+	local top = frame:CreateTexture(nil, drawLayer)
+	top:SetPoint("TOPLEFT")
+	top:SetPoint("TOPRIGHT")
+	top:SetHeight(1)
+	top:SetColorTexture(cr, cg, cb, ca)
+
+	local bot = frame:CreateTexture(nil, drawLayer)
+	bot:SetPoint("BOTTOMLEFT")
+	bot:SetPoint("BOTTOMRIGHT")
+	bot:SetHeight(1)
+	bot:SetColorTexture(cr, cg, cb, ca)
+
+	local left = frame:CreateTexture(nil, drawLayer)
+	left:SetPoint("TOPLEFT")
+	left:SetPoint("BOTTOMLEFT")
+	left:SetWidth(1)
+	left:SetColorTexture(cr, cg, cb, ca)
+
+	local right = frame:CreateTexture(nil, drawLayer)
+	right:SetPoint("TOPRIGHT")
+	right:SetPoint("BOTTOMRIGHT")
+	right:SetWidth(1)
+	right:SetColorTexture(cr, cg, cb, ca)
+
+	frame._borderEdges = { top, bot, left, right }
+	frame.SetBorderColor = SetBorderColor
+	return frame
+end
+
 function ns.CreateBorderedBox(parent, r, g, b, a)
 	local f = CreateFrame("Frame", nil, parent)
 	local bg = f:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
 	bg:SetColorTexture(r or 0.08, g or 0.08, b or 0.10, a or 0.80)
 	f.bg = bg
-
-	local br, bgc, bb, ba = 0.45, 0.36, 0.18, 0.70
-	local top = f:CreateTexture(nil, "BORDER")
-	top:SetPoint("TOPLEFT")
-	top:SetPoint("TOPRIGHT")
-	top:SetHeight(1)
-	top:SetColorTexture(br, bgc, bb, ba)
-
-	local bot = f:CreateTexture(nil, "BORDER")
-	bot:SetPoint("BOTTOMLEFT")
-	bot:SetPoint("BOTTOMRIGHT")
-	bot:SetHeight(1)
-	bot:SetColorTexture(br, bgc, bb, ba)
-
-	local left = f:CreateTexture(nil, "BORDER")
-	left:SetPoint("TOPLEFT")
-	left:SetPoint("BOTTOMLEFT")
-	left:SetWidth(1)
-	left:SetColorTexture(br, bgc, bb, ba)
-
-	local right = f:CreateTexture(nil, "BORDER")
-	right:SetPoint("TOPRIGHT")
-	right:SetPoint("BOTTOMRIGHT")
-	right:SetWidth(1)
-	right:SetColorTexture(br, bgc, bb, ba)
-
-	f.borderTop = top
-	f.borderBot = bot
-	f.borderLeft = left
-	f.borderRight = right
-
-	function f:SetBorderColor(cr, cg, cb, ca)
-		self.borderTop:SetColorTexture(cr, cg, cb, ca)
-		self.borderBot:SetColorTexture(cr, cg, cb, ca)
-		self.borderLeft:SetColorTexture(cr, cg, cb, ca)
-		self.borderRight:SetColorTexture(cr, cg, cb, ca)
-	end
-
+	ns.AttachPixelBorder(f, "BORDER", 0.45, 0.36, 0.18, 0.70)
 	return f
 end
 
@@ -167,26 +171,7 @@ local function CreateSlotButton(parent, slotOffset, ctx)
 	icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 	btn.icon = icon
 
-	local edgeTop = btn:CreateTexture(nil, "OVERLAY")
-	edgeTop:SetPoint("TOPLEFT")
-	edgeTop:SetPoint("TOPRIGHT")
-	edgeTop:SetHeight(1)
-	edgeTop:SetColorTexture(0.45, 0.38, 0.22, 0.75)
-	local edgeBot = btn:CreateTexture(nil, "OVERLAY")
-	edgeBot:SetPoint("BOTTOMLEFT")
-	edgeBot:SetPoint("BOTTOMRIGHT")
-	edgeBot:SetHeight(1)
-	edgeBot:SetColorTexture(0.45, 0.38, 0.22, 0.75)
-	local edgeLeft = btn:CreateTexture(nil, "OVERLAY")
-	edgeLeft:SetPoint("TOPLEFT")
-	edgeLeft:SetPoint("BOTTOMLEFT")
-	edgeLeft:SetWidth(1)
-	edgeLeft:SetColorTexture(0.45, 0.38, 0.22, 0.75)
-	local edgeRight = btn:CreateTexture(nil, "OVERLAY")
-	edgeRight:SetPoint("TOPRIGHT")
-	edgeRight:SetPoint("BOTTOMRIGHT")
-	edgeRight:SetWidth(1)
-	edgeRight:SetColorTexture(0.45, 0.38, 0.22, 0.75)
+	ns.AttachPixelBorder(btn, "OVERLAY", 0.45, 0.38, 0.22, 0.75)
 
 	local hl = btn:CreateTexture(nil, "HIGHLIGHT")
 	hl:SetPoint("TOPLEFT", 2, -2)
@@ -212,7 +197,7 @@ local function CreateSlotButton(parent, slotOffset, ctx)
 			return
 		end
 		if self.isReadOnlyPreview then
-			ns.Print("Switch to this stance or assign a backing bar page to edit slots directly.")
+			ns.Print("Switch to this stance/spec or assign a backing bar page to edit slots directly.")
 			return
 		end
 		if GetCursorInfo() then
@@ -228,7 +213,7 @@ local function CreateSlotButton(parent, slotOffset, ctx)
 			return
 		end
 		if self.isReadOnlyPreview then
-			ns.Print("Switch to this stance or assign a backing bar page to edit slots directly.")
+			ns.Print("Switch to this stance/spec or assign a backing bar page to edit slots directly.")
 			return
 		end
 		if mouseBtn == "RightButton" then
@@ -257,8 +242,32 @@ local function CreateSlotButton(parent, slotOffset, ctx)
 end
 
 ---------------------------------------------------------------------------
--- Pooled Stance Card Builder & Population
+-- Pooled Stance Card Builder (single-bind dropdown generators)
 ---------------------------------------------------------------------------
+local function DescribePageOption(bar, pageInfo)
+	local suffix
+	if pageInfo.page == bar.defaultPage then
+		suffix = " [Default]"
+	elseif pageInfo.barIndex == nil or not ns.IsBlizzardBarShown(pageInfo.barIndex) then
+		suffix = " [Hidden]"
+	else
+		suffix = " [Visible]"
+	end
+	return pageInfo.shortLabel .. suffix
+end
+
+local function BuildBarVisibilitySig(barIndex)
+	local mask = barIndex * 256
+	local bitVal = 1
+	for i = 1, #ns.BARS do
+		if ns.IsBlizzardBarShown(ns.BARS[i].index) then
+			mask = mask + bitVal
+		end
+		bitVal = bitVal * 2
+	end
+	return mask
+end
+
 function ns.CreateStanceCard(parent, ctx)
 	local card = ns.CreateBorderedBox(parent, 0.09, 0.09, 0.11, 0.85)
 	card:SetSize(CARD_W, CARD_H)
@@ -283,26 +292,68 @@ function ns.CreateStanceCard(parent, ctx)
 	local dd = CreateFrame("DropdownButton", nil, card, "WowStyle1DropdownTemplate")
 	dd:SetSize(166, 24)
 	dd:SetPoint("LEFT", usesLbl, "RIGHT", 10, 0)
+	dd:SetupMenu(function(_, root)
+		local bar = card.boundBar
+		local specIdx = card.boundSpec
+		local stanceId = card.stanceId
+		if not (bar and specIdx and stanceId ~= nil) then return end
+
+		root:CreateTitle("Combat Swap Page (Instant in Combat)")
+		for i = 1, #ns.PAGES do
+			local pInfo = ns.PAGES[i]
+			local pageNum = pInfo.page
+			root:CreateRadio(
+				DescribePageOption(bar, pInfo),
+				function()
+					local b = card.boundBar
+					return b and ns.GetAssignedPage(card.boundSpec, b.index, card.stanceId) == pageNum
+				end,
+				function()
+					local b = card.boundBar
+					if not b then return end
+					ns.SetStancePageAssignment(card.boundSpec, b.index, card.stanceId, pageNum)
+					ctx.queueRefresh()
+				end
+			)
+		end
+		root:CreateDivider()
+		root:CreateTitle("Overflow Mode (Unlimited Layouts)")
+		root:CreateRadio(
+			"Saved Layout Only (Out of Combat)",
+			function()
+				local b = card.boundBar
+				return b and ns.GetAssignedPage(card.boundSpec, b.index, card.stanceId) == "ooc"
+			end,
+			function()
+				local b = card.boundBar
+				if not b then return end
+				ns.SetStancePageAssignment(card.boundSpec, b.index, card.stanceId, "ooc")
+				ctx.queueRefresh()
+			end
+		)
+	end)
 	card.pageDropdown = dd
 	ctx.registerDropdown(dd)
 
 	local btnSave = ns.CreateFlatButton(card, 48, 22, "Save", function()
 		local specIdx = ctx.getViewedSpec()
-		if specIdx ~= ns.GetEffectiveSpecIndex() then
-			ns.Print("Switch to this spec before saving live bar slots.")
-			return
-		end
 		local barIndex = ctx.getSelectedBar()
 		local stanceId = card.stanceId
 		if stanceId == nil then return end
-		local snap = ns.SaveBarStanceLayout(specIdx, barIndex, stanceId)
-		local n = ns.CountLayoutActions(snap)
-		ns.Print(("Saved %d skill(s) for %s - %s (%s)."):format(
-			n,
-			ns.GetBarByIndex(barIndex).shortName,
-			ns.GetStanceName(stanceId),
-			ns.GetSpecLabel(specIdx)
-		))
+		local snap, err = ns.SaveBarStanceLayout(specIdx, barIndex, stanceId)
+		if snap then
+			local n = ns.CountLayoutActions(snap)
+			ns.Print(("Saved %d skill(s) for %s - %s (%s)."):format(
+				n,
+				ns.GetBarByIndex(barIndex).shortName,
+				ns.GetStanceName(stanceId),
+				ns.GetSpecLabel(specIdx)
+			))
+		elseif err == "inactive_spec" then
+			ns.Print("Switch to this spec before saving live bar slots.")
+		else
+			ns.Print("Switch to this stance before saving its out-of-combat snapshot.")
+		end
 		ctx.queueRefresh()
 	end, "Save these 12 action slots into this stance's Dual Spec snapshot.")
 	btnSave:SetPoint("LEFT", dd, "RIGHT", 14, 0)
@@ -314,10 +365,6 @@ function ns.CreateStanceCard(parent, ctx)
 			return
 		end
 		local specIdx = ctx.getViewedSpec()
-		if specIdx ~= ns.GetEffectiveSpecIndex() then
-			ns.Print("Switch to this spec before loading its saved bar layout.")
-			return
-		end
 		local barIndex = ctx.getSelectedBar()
 		local stanceId = card.stanceId
 		if stanceId == nil then return end
@@ -332,6 +379,10 @@ function ns.CreateStanceCard(parent, ctx)
 			ns.Print("No saved snapshot for this stance yet. Click Save first.")
 		elseif err == "cursor_busy" then
 			ns.Print("Drop the item or spell on your cursor first.")
+		elseif err == "inactive_spec" then
+			ns.Print("Switch to this spec before loading its saved bar layout.")
+		else
+			ns.Print("Switch to this stance before loading its out-of-combat layout.")
 		end
 		ctx.queueRefresh()
 	end, "Restore this stance's saved skill snapshot onto its action bar slots (out of combat).")
@@ -342,6 +393,47 @@ function ns.CreateStanceCard(parent, ctx)
 	copyDD:SetSize(90, 24)
 	copyDD:SetPoint("LEFT", btnLoad, "RIGHT", 12, 0)
 	copyDD:SetDefaultText("Copy")
+	copyDD:SetupMenu(function(_, root)
+		local stances = card.boundStances
+		local stanceId = card.stanceId
+		if not stances or stanceId == nil then return end
+
+		root:CreateTitle("Copy Skills From...")
+		local added = false
+		for i = 1, #stances do
+			local other = stances[i]
+			if other.id ~= stanceId then
+				added = true
+				local fromId = other.id
+				local fromName = other.name
+				root:CreateButton(fromName, function()
+					if InCombatLockdown() then
+						ns.Print("Cannot copy bar slots while in combat.")
+						return
+					end
+					local bar = card.boundBar
+					local specIdx = card.boundSpec
+					if not (bar and specIdx) then return end
+					local ok, err = ns.CopyStanceLayout(specIdx, bar.index, fromId, card.stanceId)
+					if ok then
+						ns.Print(("Copied %s skills from %s to %s."):format(
+							bar.shortName,
+							fromName,
+							ns.GetStanceName(card.stanceId)
+						))
+					elseif err == "no_source" then
+						ns.Print(("No saved snapshot found for %s in %s to copy from."):format(fromName, ns.GetSpecLabel(specIdx)))
+					elseif err == "cursor_busy" then
+						ns.Print(("Copied snapshot from %s to %s; drop the item/spell on your cursor and click Load to apply it to live slots."):format(fromName, ns.GetStanceName(card.stanceId)))
+					end
+					ctx.queueRefresh()
+				end)
+			end
+		end
+		if not added then
+			root:CreateTitle("No other stances")
+		end
+	end)
 	card.copyDropdown = copyDD
 	ctx.registerDropdown(copyDD)
 
@@ -363,96 +455,10 @@ function ns.CreateStanceCard(parent, ctx)
 	return card
 end
 
-local function BindCardDropdowns(card, specIdx, bar, stance, stances, usageMap, ctx)
-	local cfg = ns.EnsureBarConfig(specIdx, bar.index)
-	local assigned = ns.GetAssignedPage(specIdx, bar.index, stance.id)
-
-	local function DescribePageOption(pageInfo)
-		local suffix
-		if pageInfo.page == bar.defaultPage then
-			suffix = " [Default]"
-		elseif pageInfo.barIndex == nil or not ns.IsBlizzardBarShown(pageInfo.barIndex) then
-			suffix = " [Hidden]"
-		else
-			suffix = " [Visible]"
-		end
-		return pageInfo.shortLabel .. suffix
-	end
-
-	local dd = card.pageDropdown
-	if not (dd.IsMenuOpen and dd:IsMenuOpen()) then
-		dd:SetupMenu(function(_, root)
-			root:CreateTitle("Combat Swap Page (Instant in Combat)")
-			for _, pInfo in ipairs(ns.PAGES) do
-				local pageNum = pInfo.page
-				local label = DescribePageOption(pInfo)
-				root:CreateRadio(
-					label,
-					function() return ns.GetAssignedPage(specIdx, bar.index, stance.id) == pageNum end,
-					function()
-						local c = ns.EnsureBarConfig(specIdx, bar.index)
-						c.pages[stance.id] = pageNum
-						if specIdx == ns.GetEffectiveSpecIndex() then
-							ns.RebuildDriver()
-						end
-						ctx.queueRefresh()
-					end
-				)
-			end
-			root:CreateDivider()
-			root:CreateTitle("Overflow Mode (Unlimited Layouts)")
-			root:CreateRadio(
-				"Saved Layout Only (Out of Combat)",
-				function() return ns.GetAssignedPage(specIdx, bar.index, stance.id) == "ooc" end,
-				function()
-					local c = ns.EnsureBarConfig(specIdx, bar.index)
-					c.pages[stance.id] = "ooc"
-					if specIdx == ns.GetEffectiveSpecIndex() then
-						ns.RebuildDriver()
-					end
-					ctx.queueRefresh()
-				end
-			)
-		end)
-	end
-
-	local copyDD = card.copyDropdown
-	if not (copyDD.IsMenuOpen and copyDD:IsMenuOpen()) then
-		copyDD:SetupMenu(function(_, root)
-			root:CreateTitle("Copy Skills From...")
-			local added = false
-			for _, other in ipairs(stances) do
-				if other.id ~= stance.id then
-					added = true
-					local fromId = other.id
-					root:CreateButton(other.name, function()
-						if InCombatLockdown() then
-							ns.Print("Cannot copy bar slots while in combat.")
-							return
-						end
-						local ok, err = ns.CopyStanceLayout(specIdx, bar.index, fromId, stance.id)
-						if ok then
-							ns.Print(("Copied %s skills from %s to %s."):format(
-								bar.shortName,
-								other.name,
-								stance.name
-							))
-						elseif err == "no_source" then
-							ns.Print(("No saved snapshot found for %s in %s to copy from."):format(other.name, ns.GetSpecLabel(specIdx)))
-						end
-						ctx.queueRefresh()
-					end)
-				end
-			end
-			if not added then
-				root:CreateTitle("No other stances")
-			end
-		end)
-		copyDD:SetDefaultText("Copy")
-	end
-
-	local isViewingActiveSpec = (specIdx == ns.GetEffectiveSpecIndex())
-	local oocBusyHere = isViewingActiveSpec and ns.IsBarOocOccupied and ns.IsBarOocOccupied(bar.index)
+---------------------------------------------------------------------------
+-- Card Population (fast path avoids rebuilding menus unless structure changed)
+---------------------------------------------------------------------------
+local function UpdateCardStatusLine(card, specIdx, bar, stance, cfg, assigned, usageMap, isViewingActiveSpec, oocBusy)
 	local savedLayout = cfg.layouts[stance.id]
 	local savedCount = ns.CountLayoutActions(savedLayout)
 	local statusParts = {}
@@ -468,7 +474,7 @@ local function BindCardDropdowns(card, specIdx, bar, stance, stances, usageMap, 
 		local pageNum = (type(assigned) == "number") and assigned or bar.defaultPage
 		statusParts[#statusParts + 1] = ("|cff66dd88Mid-combat swap|r via Page %d"):format(pageNum)
 		if savedLayout then
-			if not isViewingActiveSpec or (oocBusyHere and pageNum == bar.defaultPage) then
+			if not isViewingActiveSpec or (oocBusy and pageNum == bar.defaultPage) then
 				statusParts[#statusParts + 1] = ("Saved snapshot: %d skill(s)"):format(savedCount)
 			elseif ns.DoesPageMatchLayout(pageNum, savedLayout) then
 				statusParts[#statusParts + 1] = ("Saved: %d skill(s) (In sync)"):format(savedCount)
@@ -481,15 +487,14 @@ local function BindCardDropdowns(card, specIdx, bar, stance, stances, usageMap, 
 
 		local users = usageMap[pageNum]
 		if users and #users > 1 then
-			local others = {}
-			for _, u in ipairs(users) do
+			for i = 1, #users do
+				local u = users[i]
 				if u.barIndex ~= bar.index or u.stanceId ~= stance.id then
 					local ob = ns.GetBarByIndex(u.barIndex)
-					others[#others + 1] = (ob and ob.shortName or ("Bar " .. u.barIndex)) .. "/" .. ns.GetStanceName(u.stanceId)
+					local label = (ob and ob.shortName or ("Bar " .. u.barIndex)) .. "/" .. ns.GetStanceName(u.stanceId)
+					statusParts[#statusParts + 1] = "|cffff8844Shared with " .. label .. "|r"
+					break
 				end
-			end
-			if #others > 0 then
-				statusParts[#statusParts + 1] = "|cffff8844Shared with " .. others[1] .. "|r"
 			end
 		end
 	end
@@ -497,46 +502,60 @@ local function BindCardDropdowns(card, specIdx, bar, stance, stances, usageMap, 
 	card.meta:SetText(table.concat(statusParts, "  |  "))
 end
 
-function ns.PopulateStanceCard(card, specIdx, bar, stance, stances, usageMap, ctx)
+function ns.PopulateStanceCard(card, specIdx, bar, stance, stances, stanceSig, usageMap)
+	card.boundSpec = specIdx
+	card.boundBar = bar
+	card.boundStances = stances
 	card.stanceId = stance.id
 	card.icon:SetTexture(stance.icon)
 
 	local cfg = ns.EnsureBarConfig(specIdx, bar.index)
 	local assigned = ns.GetAssignedPage(specIdx, bar.index, stance.id)
-	local activeForm = GetShapeshiftForm and GetShapeshiftForm() or 0
+	local activeForm = ns.GetActiveStance()
 	local isViewingActiveSpec = (specIdx == ns.GetEffectiveSpecIndex())
 	local isCurrentStance = isViewingActiveSpec and (stance.id == activeForm)
 
 	if isCurrentStance then
-		local shortName = ns.ShortenLabel(stance.name, 14)
-		card.title:SetText(shortName .. " |cff44ff77[ACTIVE]|r")
+		card.title:SetText(ns.ShortenLabel(stance.name, 14) .. " |cff44ff77[ACTIVE]|r")
 		card:SetBorderColor(0.85, 0.70, 0.25, 0.95)
 	else
 		card.title:SetText(ns.ShortenLabel(stance.name, 22))
 		card:SetBorderColor(0.42, 0.35, 0.20, 0.65)
 	end
 
-	BindCardDropdowns(card, specIdx, bar, stance, stances, usageMap, ctx)
+	-- Refresh dropdown selection text without allocating new menus unless labels/options changed.
+	local dd = card.pageDropdown
+	if not (dd.IsMenuOpen and dd:IsMenuOpen()) then
+		local visSig = BuildBarVisibilitySig(bar.index)
+		if card.pageMenuSig ~= visSig or not (dd.GetMenuDescription and dd:GetMenuDescription()) then
+			card.pageMenuSig = visSig
+			dd:GenerateMenu()
+		elseif dd.Update then
+			dd:Update()
+		end
+	end
+
+	local copyDD = card.copyDropdown
+	if not (copyDD.IsMenuOpen and copyDD:IsMenuOpen()) then
+		local copySig = tostring(stance.id) .. "|" .. (stanceSig or "")
+		if card.copyMenuSig ~= copySig or not (copyDD.GetMenuDescription and copyDD:GetMenuDescription()) then
+			card.copyMenuSig = copySig
+			copyDD:GenerateMenu()
+		end
+		copyDD:SetDefaultText("Copy")
+	end
+
+	local oocBusy = isViewingActiveSpec and ns.IsBarOocOccupied and ns.IsBarOocOccupied(bar.index) or false
+	UpdateCardStatusLine(card, specIdx, bar, stance, cfg, assigned, usageMap, isViewingActiveSpec, oocBusy)
 
 	local savedLayout = cfg.layouts[stance.id]
-	local oocBusy = isViewingActiveSpec and ns.IsBarOocOccupied and ns.IsBarOocOccupied(bar.index)
-	local targetPage = ns.ResolveTargetPage(specIdx, bar.index, stance.id)
-	local isOocInactive = (assigned == "ooc") and (not isCurrentStance)
-	local isDefaultOccupiedByOoc = oocBusy and (assigned == bar.defaultPage) and (not isCurrentStance)
-
-	local readOnlyReason = nil
-	if not isViewingActiveSpec then
-		readOnlyReason = "inactive_spec"
-	elseif isDefaultOccupiedByOoc then
-		readOnlyReason = "ooc_occupied"
-	elseif isOocInactive then
-		readOnlyReason = "ooc_inactive"
-	end
+	local readOnlyReason = ns.GetStanceEditBlockReason(specIdx, bar.index, stance.id)
 	local isReadOnly = (readOnlyReason ~= nil)
 
-	card.btnSave:SetEnabled(isViewingActiveSpec and not isDefaultOccupiedByOoc)
-	card.btnLoad:SetEnabled(isViewingActiveSpec and savedLayout ~= nil and not InCombatLockdown() and not isDefaultOccupiedByOoc)
+	card.btnSave:SetEnabled(not isReadOnly)
+	card.btnLoad:SetEnabled(savedLayout ~= nil and not InCombatLockdown() and not isReadOnly)
 
+	local targetPage = ns.ResolveTargetPage(specIdx, bar.index, stance.id)
 	local startSlot = (not isReadOnly and targetPage) and ns.PageSlotRange(targetPage) or nil
 
 	for i = 1, PAGE_SLOT_COUNT do

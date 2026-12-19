@@ -259,10 +259,16 @@ local function SetView(scale, x, y)
 	g, t0 = Before(), Clock()
 	sc.Child:GetRect()
 	local blobSynced = false
+	local liveArt = S.LiveArtTop and S.LiveArtTop() or S.artTop
+	if liveArt and S.artTop and liveArt > S.artTop then
+		blobSynced = true
+		mod.SyncPinLevels()
+	end
 	for _, template in ipairs(BLOB_PINS) do
 		for pin in map:EnumeratePinsByTemplate(template) do
 			if pin:IsShown() and pin.Refresh then
-				if not blobSynced and S.artTop and pin:GetFrameLevel() <= S.artTop then
+				local curLvl = pin:GetFrameLevel()
+				if not blobSynced and liveArt and type(curLvl) == "number" and not issecretvalue(curLvl) and curLvl <= liveArt then
 					blobSynced = true
 					mod.SyncPinLevels()
 				end
@@ -639,6 +645,7 @@ local function Switch(target)
 	local g = Before()
 	local ok, err = KeepPadCursor(pcall, map.SetMapID, map, target)
 	After("map switch (all addons)", g)
+	mod.lastSwitchAt = GetTime()
 	switching = false
 	switchView = nil
 	if not ok then geterrorhandler()(err) return end
@@ -817,26 +824,78 @@ end
 -- (daves_map: method on mod inside do..end so Setup adds zero upvalues and file locals stay minimal)
 do
 	local PERMANENT_PINS = {
-		"FogOfWarPinTemplate",
-		"QuestBlobPinTemplate",
-		"ScenarioBlobPinTemplate",
-		"BonusObjectiveBlobPinTemplate",
-		"MapHighlightPinTemplate",
-		"GroupMembersPinTemplate",
+		FogOfWarPinTemplate = true,
+		QuestBlobPinTemplate = true,
+		ScenarioBlobPinTemplate = true,
+		BonusObjectiveBlobPinTemplate = true,
+		MapHighlightPinTemplate = true,
+		GroupMembersPinTemplate = true,
 	}
+	local lastLiveArt = nil
 	function mod.SyncPinLevels()
-		if not (map and map.GetPinFrameLevelsManager and map.EnumeratePinsByTemplate) then return end
+		if not (map and map.GetPinFrameLevelsManager) then return end
 		local fl = map:GetPinFrameLevelsManager()
 		if not (fl and fl.GetValidFrameLevel) then return end
-		for _, template in ipairs(PERMANENT_PINS) do
-			for pin in map:EnumeratePinsByTemplate(template) do
-				if not Locked(pin) and pin.GetFrameLevelType then
-					local lvl = fl:GetValidFrameLevel(pin:GetFrameLevelType())
-					if lvl and pin:GetFrameLevel() < lvl then
-						pin:SetFrameLevel(lvl)
+		local baseArt = S.artTop or 0
+		local liveArt = (S.LiveArtTop and S.LiveArtTop()) or baseArt
+		local shift = (liveArt > baseArt) and (liveArt - baseArt) or 0
+		lastLiveArt = liveArt
+		if S.PinRoot then
+			local pr = S.PinRoot()
+			if pr and pr.GetFrameLevel and pr.SetFrameLevel then
+				local wantPR = math.min(liveArt + 7, 9450)
+				local curPR = pr:GetFrameLevel()
+				if type(curPR) == "number" and not issecretvalue(curPR) and curPR < wantPR then
+					pr:SetFrameLevel(wantPR)
+				end
+			end
+		end
+		if mod.brightnessShade and liveArt > 0 then
+			local curShade = mod.brightnessShade:GetFrameLevel()
+			if type(curShade) == "number" and not issecretvalue(curShade) and curShade ~= liveArt then
+				mod.brightnessShade:SetFrameLevel(liveArt)
+			end
+		end
+		if InCombatLockdown() then return end
+		if map.pinPools then
+			for template, pool in pairs(map.pinPools) do
+				local isPermanent = PERMANENT_PINS[template] == true
+				if pool and pool.EnumerateActive then
+					for pin in pool:EnumerateActive() do
+						if not Locked(pin) and pin.GetFrameLevelType then
+							local lvl = fl:GetValidFrameLevel(pin:GetFrameLevelType(), pin.pinFrameLevelIndex)
+							if lvl and (isPermanent or (baseArt > 0 and lvl > baseArt)) then
+								local want = math.min(lvl + shift, 9400)
+								local cur = pin:GetFrameLevel()
+								if type(cur) == "number" and not issecretvalue(cur) and cur < want then
+									pin:SetFrameLevel(want)
+								end
+							end
+						end
 					end
 				end
 			end
+		elseif map.EnumeratePinsByTemplate then
+			for template in pairs(PERMANENT_PINS) do
+				for pin in map:EnumeratePinsByTemplate(template) do
+					if not Locked(pin) and pin.GetFrameLevelType then
+						local lvl = fl:GetValidFrameLevel(pin:GetFrameLevelType(), pin.pinFrameLevelIndex)
+						if lvl then
+							local want = math.min(lvl + shift, 9400)
+							local cur = pin:GetFrameLevel()
+							if type(cur) == "number" and not issecretvalue(cur) and cur < want then
+								pin:SetFrameLevel(want)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	function mod.SyncPinLevelsIfShifted()
+		local liveArt = (S.LiveArtTop and S.LiveArtTop()) or S.artTop
+		if liveArt and (liveArt ~= lastLiveArt or (S.artTop and liveArt > S.artTop)) then
+			mod.SyncPinLevels()
 		end
 	end
 end
@@ -885,6 +944,7 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
 	end
 
 	RaisePlayer()
+	if mod.SyncPinLevelsIfShifted then mod.SyncPinLevelsIfShifted() end
 
 	stillFor = Settled() and stillFor + 0.1 or 0
 	-- (daves_map: don't switch the host map while QuestMapFrame.DetailsFrame is open or while referencing a pinned Zone/Dungeon sidebar link)
@@ -1047,7 +1107,7 @@ function mod:UpdateBrightness()
 		shade.texture:SetColorTexture(0, 0, 0, 1)
 		self.brightnessShade = shade
 	end
-	shade:SetFrameLevel(S.artTop)
+	shade:SetFrameLevel((S.LiveArtTop and S.LiveArtTop()) or S.artTop)
 	shade.texture:SetAlpha(1 - brightness)
 	shade:SetShown(active and self.enabled and brightness < 1)
 end

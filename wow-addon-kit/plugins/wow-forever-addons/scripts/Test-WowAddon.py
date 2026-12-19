@@ -44,6 +44,13 @@ TAINT_UI_CALL_RX = re.compile(
 TAINT_UNREG_RX = re.compile(
     r"\b(ContainerFrame\w*|BankFrame|BankPanel|ChatFrame\d+)\s*:\s*(UnregisterAllEvents|UnregisterEvent)\s*\("
 )
+TAINT_SETTINGS_BUTTON_RX = re.compile(r"(?<![\w.:])CreateSettingsButtonInitializer\s*\(")
+TAINT_SETTINGS_SEARCH_HELPER_RX = re.compile(
+    r"(?<![\w.:])(CreateSettingsCheckbox(?:WithButton|Slider)Initializer)\s*\("
+)
+TAINT_SETTINGS_SEARCH_METHOD_RX = re.compile(
+    r":\s*(AddSearchTags|AddShownPredicate|SetSearchIgnoredInLayout|AddMirroredInitializer|SetParentInitializer)\s*\("
+)
 BUILTIN_GUARDS = {"issecretvalue", "canaccessvalue", "issecrettable", "hasanysecretvalues", "scrubsecretvalues"}
 LOCAL_WARN_THRESHOLD = 175
 UPVALUE_WARN_THRESHOLD = 55
@@ -149,6 +156,46 @@ def get_code_lines(text):
 def strip_comments(text):
     text = re.sub(r"(?s)--\[(=*)\[.*?\]\1\]", "", text)
     return re.sub(r"--[^\n]*", "", text)
+
+
+def strip_outer_parens(expr):
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        depth = 0
+        balanced = True
+        for i, ch in enumerate(expr):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(expr) - 1:
+                    balanced = False
+                    break
+        if not balanced or depth != 0:
+            break
+        expr = expr[1:-1].strip()
+    return expr
+
+
+def split_lua_call_args(file_text, open_end):
+    depth = 1
+    arg_start = open_end
+    end_pos = open_end
+    top_args = []
+    for tm in LUA_TOKEN_RX.finditer(file_text, open_end):
+        tok = tm.group(0)
+        if tok in ("(", "[", "{", "function", "if", "do", "repeat"):
+            depth += 1
+        elif tok in (")", "]", "}", "end", "until"):
+            depth -= 1
+            if depth == 0:
+                top_args.append(file_text[arg_start:tm.start()].strip())
+                end_pos = tm.end()
+                break
+        elif tok == "," and depth == 1:
+            top_args.append(file_text[arg_start:tm.start()].strip())
+            arg_start = tm.end()
+    return top_args, end_pos
 
 
 def check_lua_compiler_limits(raw, rel, add, api=None, defined=None):
@@ -783,6 +830,23 @@ def check(path, flavors, no_luacheck=False):
                 if item:
                     locals_.add(item)
 
+        if not is_kit_copy and "CreateSettingsButtonInitializer" not in locals_:
+            for bm in TAINT_SETTINGS_BUTTON_RX.finditer(file_text):
+                bline = file_text.count("\n", 0, bm.start()) + 1
+                top_args, end_pos = split_lua_call_args(file_text, bm.end())
+                if len(top_args) >= 5:
+                    arg5 = strip_outer_parens(top_args[4])
+                    is_truthy = arg5 in ("true", "Settings.Default.True", '""', "''") or bool(
+                        re.fullmatch(
+                            r"0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|not\s+\(*\s*(?:false|nil)\s*\)*",
+                            arg5,
+                        )
+                    )
+                    if is_truthy:
+                        call_raw = "\n".join(raw_lines[bline - 1 : file_text.count("\n", 0, end_pos) + 1])
+                        if not ps_search(call_raw, r"--\s*taint-settings-search:\s*ok"):
+                            add("warn", "taint-settings-search", rel, bline, "CreateSettingsButtonInitializer(..., true) writes initializer.searchTags outside SettingsInbound's secure AttributeDelegate, tainting SettingsPanel search results (Action Bars, Status Text) and breaking Edit Mode. Pass false for addSearchTags and register with Settings.RegisterInitializer(category, init).")
+
         attached_frames = {}
         dialog_vars = {}
         onupdate_frames = {}
@@ -1008,6 +1072,13 @@ def check(path, flavors, no_luacheck=False):
                     um = TAINT_UNREG_RX.search(code)
                     if um:
                         add("warn", "taint-unregister", rel, number, f"Calling :{um.group(2)}() on Blizzard frame '{um.group(1)}' taints Blizzard's event bookkeeping (e.g. bank/bag/chat state); park frames on a hidden parent and leave their events alone.")
+                if not ps_search(raw_line, r"--\s*taint-settings-search:\s*ok"):
+                    for hm in TAINT_SETTINGS_SEARCH_HELPER_RX.finditer(code):
+                        hcall = hm.group(1)
+                        if hcall not in locals_:
+                            add("warn", "taint-settings-search", rel, number, f"Calling {hcall}() unconditionally invokes :AddSearchTags() outside SettingsInbound's secure AttributeDelegate, tainting SettingsPanel search results and breaking Edit Mode.")
+                    for mm in TAINT_SETTINGS_SEARCH_METHOD_RX.finditer(code):
+                        add("warn", "taint-settings-search", rel, number, f"Calling :{mm.group(1)}() from addon code writes Settings initializer metadata outside SettingsInbound's secure AttributeDelegate, tainting SettingsPanel search results and breaking Edit Mode.")
 
             for match in re.finditer(r"\bSLASH_([A-Za-z0-9_]+?)\d+\s*=", code):
                 slash_defs.setdefault(match.group(1), f"{rel}:{number}")

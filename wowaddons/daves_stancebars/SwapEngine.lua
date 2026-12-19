@@ -4,15 +4,20 @@
 
 local _, ns = ...
 
+local PAGE_SLOT_COUNT = ns.PAGE_SLOT_COUNT or 12
+
 local state = {
 	driver = nil,
 	refsBound = false,
 	driverActive = false,
+	enabledBars = {},
 	pendingRebuild = false,
 	pendingOocForm = nil,
 	pendingSpecLoad = nil,
+	slotWatchEnabled = false,
 	slotDirtyQueued = false,
 	lastSpecGroup = nil,
+	specTimerSeq = 0,
 	lastForm = nil,
 	oocOccupied = {},
 }
@@ -69,12 +74,13 @@ local function BindButtonRefs(driver)
 	if InCombatLockdown() then return false end
 
 	local boundAny = false
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		driver:SetAttribute("def_" .. bar.index, bar.defaultPage)
-		for i = 1, 12 do
-			local btn = _G[bar.buttonPrefix .. i]
+		for slotIdx = 1, PAGE_SLOT_COUNT do
+			local btn = _G[bar.buttonPrefix .. slotIdx]
 			if btn then
-				driver:SetFrameRef("b" .. bar.index .. "_" .. i, btn)
+				driver:SetFrameRef("b" .. bar.index .. "_" .. slotIdx, btn)
 				boundAny = true
 			end
 		end
@@ -84,22 +90,28 @@ local function BindButtonRefs(driver)
 end
 
 local function BuildStanceCondition()
-	local numForms = GetNumShapeshiftForms and GetNumShapeshiftForms() or 0
+	local numForms = ns.GetNumStances()
 	if numForms <= 0 then
 		return "0"
 	end
 	local parts = {}
 	for i = 1, numForms do
-		parts[#parts + 1] = ("[form:%d] %d"):format(i, i)
+		parts[i] = ("[form:%d] %d"):format(i, i)
 	end
-	parts[#parts + 1] = "0"
+	parts[numForms + 1] = "0"
 	return table.concat(parts, "; ")
 end
 
+local function ClearBarOverride(driver, barIndex)
+	if not state.enabledBars[barIndex] then return end
+	state.enabledBars[barIndex] = nil
+	driver:SetAttribute("en_" .. barIndex, nil)
+	driver:Execute(('self:RunAttribute("_clear_bar", %d)'):format(barIndex))
+end
+
 local function ClearAllBarOverrides(driver)
-	for _, bar in ipairs(ns.BARS) do
-		driver:SetAttribute("en_" .. bar.index, nil)
-		driver:Execute(('self:RunAttribute("_clear_bar", %d)'):format(bar.index))
+	for i = 1, #ns.BARS do
+		ClearBarOverride(driver, ns.BARS[i].index)
 	end
 end
 
@@ -107,8 +119,16 @@ function ns.IsBarOocOccupied(barIndex)
 	return state.oocOccupied[barIndex] ~= nil
 end
 
+function ns.GetBarOocOccupiedForm(barIndex)
+	return state.oocOccupied[barIndex]
+end
+
 function ns.SetBarOocOccupied(barIndex, formId)
 	state.oocOccupied[barIndex] = formId
+end
+
+function ns.ClearAllOocOccupied()
+	table.wipe(state.oocOccupied)
 end
 
 local function ApplyOocLayoutsForForm(formId)
@@ -127,7 +147,8 @@ local function ApplyOocLayoutsForForm(formId)
 	local prevForm = state.lastForm
 	state.lastForm = formId
 
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		local cfg = profile.bars[bar.index]
 		if cfg and cfg.enabled then
 			local assigned = ns.GetAssignedPage(specIdx, bar.index, formId)
@@ -162,9 +183,39 @@ local function ApplyOocLayoutsForForm(formId)
 	end
 end
 
+local function ApplySpecLayoutsWithReport(specIdx)
+	if not (ns.db and ns.db.enabled and ns.db.perSpec and ns.db.autoLoadOnSpecChange) then
+		return true
+	end
+	local applied, skipped, err = ns.ApplyAllSpecLayouts(specIdx)
+	if err == "cursor_busy" then
+		ns.Print("Drop the item or spell on your cursor, then click Load All Saved (or /stancebars load) for " .. ns.GetSpecLabel(specIdx) .. ".")
+		return false
+	end
+	if applied > 0 and ns.db.announceSpecLoad then
+		ns.Print(("Loaded %d saved bar layout(s) for %s%s."):format(
+			applied,
+			ns.GetSpecLabel(specIdx),
+			skipped > 0 and (" (" .. skipped .. " spell(s) skipped)") or ""
+		))
+	end
+	return true
+end
+
 ---------------------------------------------------------------------------
 -- Public Engine Entry Points
 ---------------------------------------------------------------------------
+function ns.SetSlotWatchEnabled(enabled)
+	local want = enabled and true or false
+	if state.slotWatchEnabled == want then return end
+	state.slotWatchEnabled = want
+	if want then
+		ns.events:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
+	else
+		ns.events:UnregisterEvent("ACTIONBAR_SLOT_CHANGED")
+	end
+end
+
 function ns.RebuildDriver()
 	if InCombatLockdown() then
 		state.pendingRebuild = true
@@ -177,6 +228,7 @@ function ns.RebuildDriver()
 
 	if not (ns.db and ns.db.enabled) then
 		state.pendingOocForm = nil
+		table.wipe(state.oocOccupied)
 		if state.driverActive then
 			UnregisterStateDriver(driver, "stance")
 			state.driverActive = false
@@ -188,27 +240,27 @@ function ns.RebuildDriver()
 
 	local specIdx = ns.GetEffectiveSpecIndex()
 	local profile = ns.GetSpecProfile(specIdx)
-	local numForms = GetNumShapeshiftForms and GetNumShapeshiftForms() or 0
-	local maxForm = math.max(numForms, 10)
+	local maxForm = math.max(ns.GetNumStances(), 10)
 	local anyEnabled = false
 
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		local cfg = profile.bars[bar.index]
 		if cfg and cfg.enabled then
 			anyEnabled = true
+			state.enabledBars[bar.index] = true
 			driver:SetAttribute("en_" .. bar.index, true)
 			for s = 0, maxForm do
 				local assigned = cfg.pages and cfg.pages[s]
 				if type(assigned) == "number" then
 					driver:SetAttribute("p_" .. bar.index .. "_" .. s, assigned)
 				else
-					-- Default or "ooc" mode keeps the bar on its own native page.
 					driver:SetAttribute("p_" .. bar.index .. "_" .. s, bar.defaultPage)
 				end
 			end
 		else
-			driver:SetAttribute("en_" .. bar.index, nil)
-			driver:Execute(('self:RunAttribute("_clear_bar", %d)'):format(bar.index))
+			state.oocOccupied[bar.index] = nil
+			ClearBarOverride(driver, bar.index)
 		end
 	end
 
@@ -222,8 +274,7 @@ function ns.RebuildDriver()
 		return true
 	end
 
-	local cond = BuildStanceCondition()
-	RegisterStateDriver(driver, "stance", cond)
+	RegisterStateDriver(driver, "stance", BuildStanceCondition())
 	state.driverActive = true
 
 	-- Force immediate application even when the stance value did not change.
@@ -232,8 +283,7 @@ function ns.RebuildDriver()
 		self:RunAttribute("_apply_stance", cur)
 	]])
 
-	local curForm = GetShapeshiftForm and GetShapeshiftForm() or 0
-	ApplyOocLayoutsForForm(curForm)
+	ApplyOocLayoutsForForm(ns.GetActiveStance())
 
 	if ns.RefreshConfigUI then ns.RefreshConfigUI() end
 	return true
@@ -256,10 +306,12 @@ local function ScheduleConfigSlotRefresh()
 	end)
 end
 
-local function HandleSpecChanged()
+local function HandleSpecChanged(seq)
+	if seq ~= state.specTimerSeq then return end
 	local newSpec = ns.GetActiveSpecGroup()
 	if state.lastSpecGroup == newSpec then return end
 	state.lastSpecGroup = newSpec
+	table.wipe(state.oocOccupied)
 
 	if not (ns.db and ns.db.enabled) then
 		if ns.RefreshConfigUI then ns.RefreshConfigUI() end
@@ -272,17 +324,7 @@ local function HandleSpecChanged()
 		return
 	end
 
-	if ns.db.perSpec and ns.db.autoLoadOnSpecChange then
-		local applied, skipped = ns.ApplyAllSpecLayouts(newSpec)
-		if applied > 0 and ns.db.announceSpecLoad then
-			ns.Print(("Loaded %d saved bar layout(s) for %s%s."):format(
-				applied,
-				ns.GetSpecLabel(newSpec),
-				skipped > 0 and (" (" .. skipped .. " spell(s) skipped)") or ""
-			))
-		end
-	end
-
+	ApplySpecLayoutsWithReport(newSpec)
 	ns.RebuildDriver()
 end
 
@@ -293,32 +335,36 @@ function ns.InitSwapEngine()
 	ns.events:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
 	ns.events:RegisterEvent("PLAYER_REGEN_ENABLED")
 	ns.events:RegisterEvent("PLAYER_REGEN_DISABLED")
-	ns.events:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
 end
 
 function ns.OnPlayerLogin()
 	state.lastSpecGroup = ns.GetActiveSpecGroup()
-	ns.RebuildDriver()
+	ns.InvalidateStanceCache()
 end
 
 function ns:PLAYER_ENTERING_WORLD()
 	state.lastSpecGroup = ns.GetActiveSpecGroup()
+	ns.InvalidateStanceCache()
 	ns.RebuildDriver()
 end
 
 function ns:UPDATE_SHAPESHIFT_FORMS()
+	ns.InvalidateStanceCache()
 	ns.RebuildDriver()
 end
 
 function ns:UPDATE_SHAPESHIFT_FORM()
-	local formId = GetShapeshiftForm and GetShapeshiftForm() or 0
-	ApplyOocLayoutsForForm(formId)
+	ApplyOocLayoutsForForm(ns.GetActiveStance())
 	if ns.RefreshConfigUI then ns.RefreshConfigUI() end
 end
 
 function ns:ACTIVE_TALENT_GROUP_CHANGED()
-	-- Wait briefly for Blizzard's own Dual Spec bar/spell transition to settle.
-	C_Timer.After(0.25, HandleSpecChanged)
+	-- Coalesce rapid transitions and wait briefly for Blizzard's Dual Spec swap to settle.
+	state.specTimerSeq = state.specTimerSeq + 1
+	local seq = state.specTimerSeq
+	C_Timer.After(0.25, function()
+		HandleSpecChanged(seq)
+	end)
 end
 
 function ns:PLAYER_REGEN_DISABLED()
@@ -329,9 +375,7 @@ function ns:PLAYER_REGEN_ENABLED()
 	if state.pendingSpecLoad then
 		local specToLoad = state.pendingSpecLoad
 		state.pendingSpecLoad = nil
-		if ns.db and ns.db.enabled and ns.db.perSpec and ns.db.autoLoadOnSpecChange then
-			ns.ApplyAllSpecLayouts(specToLoad)
-		end
+		ApplySpecLayoutsWithReport(specToLoad)
 	end
 	if state.pendingRebuild then
 		ns.RebuildDriver()

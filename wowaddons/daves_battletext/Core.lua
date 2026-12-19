@@ -5,7 +5,7 @@ local ADDON, ns = ...
 
 ns.ADDON = ADDON
 ns.TITLE = "Dave Battle Text"
-ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "0.2.14"
+ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "0.2.16"
 ns.unlocked = false
 
 ns.LANE_ORDER = { "outgoing", "incoming", "healing", "notifications", "crits" }

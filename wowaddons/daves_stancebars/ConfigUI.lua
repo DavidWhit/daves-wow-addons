@@ -121,7 +121,8 @@ local function BuildBarSelectorStrip(f)
 
 	local barBtnW = 90
 	local barBtnGap = 6
-	for idx, bar in ipairs(ns.BARS) do
+	for idx = 1, #ns.BARS do
+		local bar = ns.BARS[idx]
 		local b = CreateFrame("Button", nil, f)
 		b:SetSize(barBtnW, 38)
 		b:SetPoint("TOPLEFT", PAD + (idx - 1) * (barBtnW + barBtnGap), -108)
@@ -138,23 +139,7 @@ local function BuildBarSelectorStrip(f)
 		indicator:SetWidth(4)
 		b.indicator = indicator
 
-		local topLine = b:CreateTexture(nil, "BORDER")
-		topLine:SetPoint("TOPLEFT")
-		topLine:SetPoint("TOPRIGHT")
-		topLine:SetHeight(1)
-		local botLine = b:CreateTexture(nil, "BORDER")
-		botLine:SetPoint("BOTTOMLEFT")
-		botLine:SetPoint("BOTTOMRIGHT")
-		botLine:SetHeight(1)
-		local leftLine = b:CreateTexture(nil, "BORDER")
-		leftLine:SetPoint("TOPLEFT")
-		leftLine:SetPoint("BOTTOMLEFT")
-		leftLine:SetWidth(1)
-		local rightLine = b:CreateTexture(nil, "BORDER")
-		rightLine:SetPoint("TOPRIGHT")
-		rightLine:SetPoint("BOTTOMRIGHT")
-		rightLine:SetWidth(1)
-		b.edges = { topLine, botLine, leftLine, rightLine }
+		ns.AttachPixelBorder(b, "BORDER", 0.35, 0.30, 0.20, 0.60)
 
 		local hl = b:CreateTexture(nil, "HIGHLIGHT")
 		hl:SetAllPoints()
@@ -177,13 +162,7 @@ local function BuildBarSelectorStrip(f)
 			if mouseBtn == "RightButton" then
 				local specIdx = GetViewedSpec()
 				local cfg = ns.EnsureBarConfig(specIdx, barIndex)
-				cfg.enabled = not cfg.enabled
-				if cfg.enabled and not next(cfg.pages) then
-					ns.AutoAssignBarPages(specIdx, barIndex)
-				end
-				if specIdx == ns.GetEffectiveSpecIndex() then
-					ns.RebuildDriver()
-				end
+				ns.SetBarSwapEnabled(specIdx, barIndex, not cfg.enabled)
 			end
 			ns.RefreshConfigUI()
 		end)
@@ -218,7 +197,11 @@ local function BuildConfigWindow()
 		self:StopMovingOrSizing()
 		SaveWindowPosition()
 	end)
+	f:SetScript("OnShow", function()
+		if ns.SetSlotWatchEnabled then ns.SetSlotWatchEnabled(true) end
+	end)
 	f:SetScript("OnHide", function()
+		if ns.SetSlotWatchEnabled then ns.SetSlotWatchEnabled(false) end
 		CloseOpenDropdowns()
 		local owner = GameTooltip:GetOwner()
 		if owner and not owner:IsForbidden() and owner.IsDescendantOf and owner:IsDescendantOf(f) then
@@ -293,6 +276,7 @@ local function BuildConfigWindow()
 
 	local chkPerSpec = ns.CreateCheck(f, "Per-Spec", "Keep separate stance bar mappings and saved skill layouts for Primary and Secondary Dual Spec.", function(checked)
 		ns.db.perSpec = checked
+		ns.SyncViewedSpec()
 		ns.RebuildDriver()
 		if ns.NotifySettingChanged then ns.NotifySettingChanged("perSpec") end
 		ns.RefreshConfigUI()
@@ -313,15 +297,7 @@ local function BuildConfigWindow()
 
 	-- Selected bar control row
 	local chkBarSwap = ns.CreateCheck(f, "Swap Action Bar 2 when changing stance", "When enabled, this bar automatically switches pages (or saved layouts) whenever your stance/form changes.", function(checked)
-		local specIdx = GetViewedSpec()
-		local cfg = ns.EnsureBarConfig(specIdx, ui.selectedBar)
-		cfg.enabled = checked
-		if checked and not next(cfg.pages) then
-			ns.AutoAssignBarPages(specIdx, ui.selectedBar)
-		end
-		if specIdx == ns.GetEffectiveSpecIndex() then
-			ns.RebuildDriver()
-		end
+		ns.SetBarSwapEnabled(GetViewedSpec(), ui.selectedBar, checked)
 		ns.RefreshConfigUI()
 	end, IsSyncingChecks)
 	chkBarSwap:SetPoint("TOPLEFT", PAD, -154)
@@ -353,7 +329,7 @@ local function BuildConfigWindow()
 			ns.Print("Switch to this spec before saving live bar slots.")
 			return
 		end
-		local formId = GetShapeshiftForm and GetShapeshiftForm() or 0
+		local formId = ns.GetActiveStance()
 		local n = ns.SaveAllCurrentBars(specIdx, formId)
 		if n > 0 then
 			ns.Print(("Saved %d enabled bar(s) for %s (%s)."):format(n, ns.GetStanceName(formId), ns.GetSpecLabel(specIdx)))
@@ -452,7 +428,7 @@ function ns.RefreshConfigUI()
 		ui.selectedSpec = 1
 	end
 	local viewedSpec = GetViewedSpec()
-	local activeForm = GetShapeshiftForm and GetShapeshiftForm() or 0
+	local activeForm = ns.GetActiveStance()
 	local inCombat = InCombatLockdown()
 
 	-- Header live status
@@ -496,7 +472,8 @@ function ns.RefreshConfigUI()
 
 	-- Action Bar 2..8 selector strip
 	local profile = ns.GetSpecProfile(viewedSpec)
-	for _, bar in ipairs(ns.BARS) do
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
 		local b = ui.barBtns[bar.index]
 		local cfg = profile.bars[bar.index]
 		local isSwapOn = cfg and cfg.enabled and true or false
@@ -510,15 +487,12 @@ function ns.RefreshConfigUI()
 			b.titleText:SetTextColor(0.72, 0.72, 0.75)
 		end
 
-		local er, eg, eb, ea = 0.35, 0.30, 0.20, 0.60
 		if isSelected then
-			er, eg, eb, ea = 1.0, 0.82, 0.25, 1.0
+			b:SetBorderColor(1.0, 0.82, 0.25, 1.0)
 			b.bg:SetColorTexture(0.18, 0.16, 0.11, 0.96)
 		else
+			b:SetBorderColor(0.35, 0.30, 0.20, 0.60)
 			b.bg:SetColorTexture(0.10, 0.10, 0.13, 0.88)
-		end
-		for _, edge in ipairs(b.edges) do
-			edge:SetColorTexture(er, eg, eb, ea)
 		end
 	end
 
@@ -535,7 +509,7 @@ function ns.RefreshConfigUI()
 	ui.btnLoadAll:SetEnabled(isViewingActiveSpec and not inCombat)
 
 	-- Populate stance cards
-	local stances = ns.GetCharacterStances()
+	local stances, stanceSig = ns.GetCharacterStances()
 	local usageMap = ns.BuildPageUsageMap(profile)
 	local y = -6
 
@@ -549,7 +523,8 @@ function ns.RefreshConfigUI()
 
 	local tooltipOwner = GameTooltip:GetOwner()
 	local safeOwner = (tooltipOwner and not tooltipOwner:IsForbidden()) and tooltipOwner or nil
-	for idx, stance in ipairs(stances) do
+	for idx = 1, #stances do
+		local stance = stances[idx]
 		local card = ui.cards[idx]
 		if not card then
 			card = ns.CreateStanceCard(ui.scrollChild, cardCtx)
@@ -557,7 +532,7 @@ function ns.RefreshConfigUI()
 		end
 		card:ClearAllPoints()
 		card:SetPoint("TOPLEFT", ui.scrollChild, "TOPLEFT", 2, y)
-		ns.PopulateStanceCard(card, viewedSpec, selBar, stance, stances, usageMap, cardCtx)
+		ns.PopulateStanceCard(card, viewedSpec, selBar, stance, stances, stanceSig, usageMap)
 		card:SetAlpha(selCfg.enabled and 1.0 or 0.72)
 		card:Show()
 		y = y - ns.CARD_LAYOUT.CARD_H - ns.CARD_LAYOUT.CARD_GAP
@@ -591,6 +566,10 @@ function ns.RefreshConfigUI()
 	else
 		ui.footerNote:SetText("Tip: Drag skills onto slots above, or switch stance in-game and drag straight onto your Blizzard bar. Hide backing bars (Bar 6-8) in Esc > Options > Action Bars.")
 	end
+end
+
+function ns.SyncViewedSpec()
+	ui.selectedSpec = ns.GetEffectiveSpecIndex()
 end
 
 function ns.IsConfigUIShown()
