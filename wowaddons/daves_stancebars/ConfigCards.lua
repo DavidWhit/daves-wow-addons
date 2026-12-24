@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-local CARD_W = 638
+local CARD_W = 678
 local CARD_H = 116
 local SLOT_SIZE = 40
 local SLOT_GAP = 10
@@ -84,7 +84,7 @@ function ns.CreateCheck(parent, label, tooltip, onToggle, isSyncingFn)
 	if tooltip then
 		cb:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
-			GameTooltip:SetText(label, 1, 0.82, 0)
+			GameTooltip:SetText(self.label:GetText() or label, 1, 0.82, 0)
 			GameTooltip:AddLine(tooltip, 0.9, 0.9, 0.9, true)
 			GameTooltip:Show()
 		end)
@@ -136,6 +136,8 @@ local function ShowSlotTooltip(btn)
 		GameTooltip:AddLine("Slot editing is locked during combat.", 1, 0.35, 0.35)
 	elseif btn.readOnlyReason == "inactive_spec" then
 		GameTooltip:AddLine("Inactive spec preview - switch to this spec to edit or save live slots.", 0.85, 0.75, 0.45, true)
+	elseif btn.readOnlyReason == "bar1_unknown_page" then
+		GameTooltip:AddLine("Shift into this stance once so Dave's Stance Bars can detect its native Action Bar 1 page.", 0.85, 0.75, 0.45, true)
 	elseif btn.readOnlyReason == "ooc_occupied" then
 		GameTooltip:AddLine("Preview only - an out-of-combat stance currently occupies this bar's default page.", 0.75, 0.75, 0.75, true)
 	elseif btn.isReadOnlyPreview then
@@ -197,7 +199,11 @@ local function CreateSlotButton(parent, slotOffset, ctx)
 			return
 		end
 		if self.isReadOnlyPreview then
-			ns.Print("Switch to this stance/spec or assign a backing bar page to edit slots directly.")
+			if self.readOnlyReason == "bar1_unknown_page" then
+				ns.Print("Shift into this stance once first so its native Action Bar 1 page can be detected.")
+			else
+				ns.Print("Switch to this stance/spec or assign a backing bar page to edit slots directly.")
+			end
 			return
 		end
 		if GetCursorInfo() then
@@ -213,7 +219,11 @@ local function CreateSlotButton(parent, slotOffset, ctx)
 			return
 		end
 		if self.isReadOnlyPreview then
-			ns.Print("Switch to this stance/spec or assign a backing bar page to edit slots directly.")
+			if self.readOnlyReason == "bar1_unknown_page" then
+				ns.Print("Shift into this stance once first so its native Action Bar 1 page can be detected.")
+			else
+				ns.Print("Switch to this stance/spec or assign a backing bar page to edit slots directly.")
+			end
 			return
 		end
 		if mouseBtn == "RightButton" then
@@ -260,10 +270,13 @@ local function BuildBarVisibilitySig(barIndex)
 	local mask = barIndex * 256
 	local bitVal = 1
 	for i = 1, #ns.BARS do
-		if ns.IsBlizzardBarShown(ns.BARS[i].index) then
-			mask = mask + bitVal
+		local b = ns.BARS[i]
+		if not b.isNativeMainBar then
+			if ns.IsBlizzardBarShown(b.index) then
+				mask = mask + bitVal
+			end
+			bitVal = bitVal * 2
 		end
-		bitVal = bitVal * 2
 	end
 	return mask
 end
@@ -280,7 +293,7 @@ function ns.CreateStanceCard(parent, ctx)
 
 	local title = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	title:SetPoint("LEFT", icon, "RIGHT", 6, 0)
-	title:SetWidth(152)
+	title:SetWidth(168)
 	title:SetJustifyH("LEFT")
 	title:SetWordWrap(false)
 	card.title = title
@@ -288,6 +301,7 @@ function ns.CreateStanceCard(parent, ctx)
 	local usesLbl = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	usesLbl:SetPoint("LEFT", title, "RIGHT", 6, 0)
 	usesLbl:SetText("Uses:")
+	card.usesLbl = usesLbl
 
 	local dd = CreateFrame("DropdownButton", nil, card, "WowStyle1DropdownTemplate")
 	dd:SetSize(166, 24)
@@ -351,13 +365,23 @@ function ns.CreateStanceCard(parent, ctx)
 			))
 		elseif err == "inactive_spec" then
 			ns.Print("Switch to this spec before saving live bar slots.")
+		elseif err == "bar1_unknown_page" then
+			ns.Print("Shift into this stance once first so its native Action Bar 1 page can be detected.")
 		else
 			ns.Print("Switch to this stance before saving its out-of-combat snapshot.")
 		end
 		ctx.queueRefresh()
 	end, "Save these 12 action slots into this stance's Dual Spec snapshot.")
-	btnSave:SetPoint("LEFT", dd, "RIGHT", 14, 0)
+	btnSave:SetPoint("TOPLEFT", card, "TOPLEFT", 442, -9)
 	card.btnSave = btnSave
+
+	local nativePageText = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	nativePageText:SetPoint("LEFT", title, "RIGHT", 8, 0)
+	nativePageText:SetPoint("RIGHT", btnSave, "LEFT", -10, 0)
+	nativePageText:SetJustifyH("LEFT")
+	nativePageText:SetWordWrap(false)
+	nativePageText:Hide()
+	card.nativePageText = nativePageText
 
 	local btnLoad = ns.CreateFlatButton(card, 48, 22, "Load", function()
 		if InCombatLockdown() then
@@ -381,6 +405,8 @@ function ns.CreateStanceCard(parent, ctx)
 			ns.Print("Drop the item or spell on your cursor first.")
 		elseif err == "inactive_spec" then
 			ns.Print("Switch to this spec before loading its saved bar layout.")
+		elseif err == "bar1_unknown_page" then
+			ns.Print("Shift into this stance once first so its native Action Bar 1 page can be detected.")
 		else
 			ns.Print("Switch to this stance before loading its out-of-combat layout.")
 		end
@@ -390,7 +416,7 @@ function ns.CreateStanceCard(parent, ctx)
 	card.btnLoad = btnLoad
 
 	local copyDD = CreateFrame("DropdownButton", nil, card, "WowStyle1DropdownTemplate")
-	copyDD:SetSize(90, 24)
+	copyDD:SetSize(104, 24)
 	copyDD:SetPoint("LEFT", btnLoad, "RIGHT", 12, 0)
 	copyDD:SetDefaultText("Copy")
 	copyDD:SetupMenu(function(_, root)
@@ -445,7 +471,7 @@ function ns.CreateStanceCard(parent, ctx)
 	card.meta = meta
 
 	card.slots = {}
-	local rowStartX = 24
+	local rowStartX = 44
 	for i = 1, PAGE_SLOT_COUNT do
 		local slotBtn = CreateSlotButton(card, i, ctx)
 		slotBtn:SetPoint("TOPLEFT", card, "TOPLEFT", rowStartX + (i - 1) * (SLOT_SIZE + SLOT_GAP), -62)
@@ -458,12 +484,43 @@ end
 ---------------------------------------------------------------------------
 -- Card Population (fast path avoids rebuilding menus unless structure changed)
 ---------------------------------------------------------------------------
-local function UpdateCardStatusLine(card, specIdx, bar, stance, cfg, assigned, usageMap, isViewingActiveSpec, oocBusy)
+local function UpdateCardStatusLine(card, specIdx, bar, stance, cfg, assigned, usageMap, bar1Sharing, isViewingActiveSpec, oocBusy)
 	local savedLayout = cfg.layouts[stance.id]
 	local savedCount = ns.CountLayoutActions(savedLayout)
 	local statusParts = {}
 
-	if assigned == "ooc" then
+	if bar.isNativeMainBar then
+		if type(assigned) ~= "number" then
+			statusParts[#statusParts + 1] = "|cffffaa44Native Bar 1 page not detected yet - shift into this stance once|r"
+			if savedLayout then
+				statusParts[#statusParts + 1] = ("Saved snapshot: %d skill(s)"):format(savedCount)
+			end
+		else
+			local startSlot, endSlot = ns.PageSlotRange(assigned)
+			statusParts[#statusParts + 1] = ("|cff66dd88Blizzard native swap|r (Page %d, slots %d-%d)"):format(assigned, startSlot, endSlot)
+			if savedLayout then
+				if not isViewingActiveSpec then
+					statusParts[#statusParts + 1] = ("Saved snapshot: %d skill(s)"):format(savedCount)
+				elseif ns.DoesPageMatchLayout(assigned, savedLayout) then
+					statusParts[#statusParts + 1] = ("Saved: %d skill(s) (In sync)"):format(savedCount)
+				else
+					statusParts[#statusParts + 1] = ("|cffffcc44Saved: %d skill(s) (Modified - click Save)|r"):format(savedCount)
+				end
+			else
+				statusParts[#statusParts + 1] = "No backup saved yet (click Save)"
+			end
+
+			local peers = bar1Sharing and bar1Sharing[assigned]
+			if peers and #peers > 1 then
+				for i = 1, #peers do
+					if peers[i].id ~= stance.id then
+						statusParts[#statusParts + 1] = "|cff88bbffShared with " .. ns.ShortenLabel(peers[i].name, 16) .. "|r"
+						break
+					end
+				end
+			end
+		end
+	elseif assigned == "ooc" then
 		statusParts[#statusParts + 1] = "|cff88ccffOut-of-combat layout swap|r"
 		if savedLayout then
 			statusParts[#statusParts + 1] = ("Saved: %d skill(s)"):format(savedCount)
@@ -502,7 +559,7 @@ local function UpdateCardStatusLine(card, specIdx, bar, stance, cfg, assigned, u
 	card.meta:SetText(table.concat(statusParts, "  |  "))
 end
 
-function ns.PopulateStanceCard(card, specIdx, bar, stance, stances, stanceSig, usageMap)
+function ns.PopulateStanceCard(card, specIdx, bar, stance, stances, stanceSig, usageMap, bar1Sharing)
 	card.boundSpec = specIdx
 	card.boundBar = bar
 	card.boundStances = stances
@@ -516,22 +573,39 @@ function ns.PopulateStanceCard(card, specIdx, bar, stance, stances, stanceSig, u
 	local isCurrentStance = isViewingActiveSpec and (stance.id == activeForm)
 
 	if isCurrentStance then
-		card.title:SetText(ns.ShortenLabel(stance.name, 14) .. " |cff44ff77[ACTIVE]|r")
+		card.title:SetText(ns.ShortenLabel(stance.name, 16) .. " |cff44ff77[ACTIVE]|r")
 		card:SetBorderColor(0.85, 0.70, 0.25, 0.95)
 	else
-		card.title:SetText(ns.ShortenLabel(stance.name, 22))
+		card.title:SetText(ns.ShortenLabel(stance.name, 24))
 		card:SetBorderColor(0.42, 0.35, 0.20, 0.65)
 	end
 
-	-- Refresh dropdown selection text without allocating new menus unless labels/options changed.
 	local dd = card.pageDropdown
-	if not (dd.IsMenuOpen and dd:IsMenuOpen()) then
-		local visSig = BuildBarVisibilitySig(bar.index)
-		if card.pageMenuSig ~= visSig or not (dd.GetMenuDescription and dd:GetMenuDescription()) then
-			card.pageMenuSig = visSig
-			dd:GenerateMenu()
-		elseif dd.Update then
-			dd:Update()
+	if bar.isNativeMainBar then
+		if dd.IsMenuOpen and dd:IsMenuOpen() and dd.CloseMenu then
+			dd:CloseMenu()
+		end
+		card.usesLbl:Hide()
+		dd:Hide()
+		if type(assigned) == "number" then
+			card.nativePageText:SetText(("|cff66dd88Blizzard Native (Page %d)|r"):format(assigned))
+		else
+			card.nativePageText:SetText("|cffffcc44Shift into stance once|r")
+		end
+		card.nativePageText:Show()
+	else
+		card.nativePageText:Hide()
+		card.usesLbl:Show()
+		dd:Show()
+		-- Refresh dropdown selection text without allocating new menus unless labels/options changed.
+		if not (dd.IsMenuOpen and dd:IsMenuOpen()) then
+			local visSig = BuildBarVisibilitySig(bar.index)
+			if card.pageMenuSig ~= visSig or not (dd.GetMenuDescription and dd:GetMenuDescription()) then
+				card.pageMenuSig = visSig
+				dd:GenerateMenu()
+			elseif dd.Update then
+				dd:Update()
+			end
 		end
 	end
 
@@ -545,8 +619,8 @@ function ns.PopulateStanceCard(card, specIdx, bar, stance, stances, stanceSig, u
 		copyDD:SetDefaultText("Copy")
 	end
 
-	local oocBusy = isViewingActiveSpec and ns.IsBarOocOccupied and ns.IsBarOocOccupied(bar.index) or false
-	UpdateCardStatusLine(card, specIdx, bar, stance, cfg, assigned, usageMap, isViewingActiveSpec, oocBusy)
+	local oocBusy = (not bar.isNativeMainBar) and isViewingActiveSpec and ns.IsBarOocOccupied and ns.IsBarOocOccupied(bar.index) or false
+	UpdateCardStatusLine(card, specIdx, bar, stance, cfg, assigned, usageMap, bar1Sharing, isViewingActiveSpec, oocBusy)
 
 	local savedLayout = cfg.layouts[stance.id]
 	local readOnlyReason = ns.GetStanceEditBlockReason(specIdx, bar.index, stance.id)

@@ -38,10 +38,8 @@ local ROW_HEIGHTS = {
 	bcols = 19,
 	boss_drop = 22,
 	poi = 34,
-	gmat = 38,
 	gmat_compact = 26,
 	gzone_item = 24,
-	gzones = 20,
 	result = 34,
 	note = 38,
 }
@@ -707,8 +705,16 @@ local function BuildLayersItems()
 		skey = "mapBannerMyProfOnly",
 		label = "Filter map materials to my professions",
 		tipTitle = "Filter map materials to my professions",
-		tip = "When showing gathering materials in the bottom map banner, display only the gathering professions learned by this character.",
+		tip = "Filter the bottom map banner's gathering materials and painted farming node clusters (outside the Gathering tab) to only the gathering professions learned by this character.",
 		checked = db.mapBannerMyProfOnly == true,
+	}
+	ui.items[#ui.items + 1] = {
+		kind = "setting_check",
+		skey = "farmClusters",
+		label = "Show farming node clusters",
+		tipTitle = "Show farming node clusters",
+		tip = "Paint known high-density Mining (gold), Herbalism (green), and Fishing (blue) node clusters directly on the world map (/dmap clusters). Hover a painted area for materials; Shift/Ctrl-click to set a waypoint.",
+		checked = db.farmClusters == true,
 	}
 	ui.items[#ui.items + 1] = {
 		kind = "setting_check",
@@ -1658,8 +1664,6 @@ function ns.BuildPanelItems()
 		end
 	elseif tab == "gather" then
 		key = (ns.BuildGatherTabItems and ns.BuildGatherTabItems()) or "gather"
-	elseif tab == "drops" then
-		key = (ns.BuildWorldDropsTabItems and ns.BuildWorldDropsTabItems()) or "drops"
 	elseif tab == "items" then
 		key = (ns.BuildDungeonItemsTabItems and ns.BuildDungeonItemsTabItems()) or "items"
 	else

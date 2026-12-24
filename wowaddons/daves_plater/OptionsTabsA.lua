@@ -16,7 +16,7 @@ end
 ---------------------------------------------------------------------------
 ns.RegisterOptionsTab("general", function(p)
 	local yL = ns.OptHeader(p, "Core Nameplate Behaviour", C1, -6, CW)
-	yL = ns.OptCheckbox(p, "Enable Dave Plater", C1, yL,
+	yL = ns.OptCheckbox(p, "Enable Dave's Plater", C1, yL,
 		function() return ns.db.enabled end, function(v) ns.db.enabled = v end, "enabled", true, CW)
 	yL = ns.OptCheckbox(p, "Show enemy plates in combat only", C1, yL,
 		function() return ns.db.combatOnlyEnemies end, function(v) ns.db.combatOnlyEnemies = v end, nil, true, CW)

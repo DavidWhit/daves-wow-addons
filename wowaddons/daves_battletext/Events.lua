@@ -90,7 +90,7 @@ function ns.SyncBlizzFCT(fromToggle)
 				pcall(C_CVar.SetCVar, name, "0")
 			end
 		end
-		-- Keep COMBAT_TEXT_UPDATE feeding Dave Battle Text even when Blizzard's self-SCT is hidden
+		-- Keep COMBAT_TEXT_UPDATE feeding Dave's Battle Text even when Blizzard's self-SCT is hidden
 		if C_CombatText and C_CombatText.SetActiveUnit then
 			pcall(C_CombatText.SetActiveUnit, "player")
 		end

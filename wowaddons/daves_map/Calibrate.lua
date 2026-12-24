@@ -71,6 +71,7 @@ local function MapToMap(srcMap, sx, sy, dstMap)
 	end
 	return nil, nil
 end
+ns.MapToMap = MapToMap
 
 function ns.Calibrate()
 	if calibrated then return true end
@@ -123,6 +124,7 @@ local function Ancestors(zone)
 	ancestorsOf[zone] = set
 	return set
 end
+ns.AncestorsOfMap = Ancestors
 
 function ns.PinsOnMap(mapID)
 	local c = mapID and cache[mapID]

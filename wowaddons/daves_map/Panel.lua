@@ -90,12 +90,6 @@ local TAB_DEFS = {
 		tip = "Select or search any gathering material (Ore, Herbs, Skin, Fish) to see all zones where it is found as a sub-category.",
 	},
 	{
-		key = "drops",
-		label = "World Drops",
-		icon = "tab_drops",
-		tip = "Browse and search all known Rare Spawn drops, World Bosses, BoE World Epics, World Events, Companion Pets, Recipes, and Trade drops labeled by zone.",
-	},
-	{
 		key = "items",
 		label = "Dungeon Items",
 		icon = "tab_items",
@@ -109,7 +103,7 @@ local TAB_DEFS = {
 local function SyncToolbarToggles()
 	local tab = (ns.db and ns.db.panelTab) or "layers"
 	local showTracked = tab == "tracker"
-	local showMinimal = tab ~= "gather" and tab ~= "drops" and tab ~= "items"
+	local showMinimal = tab ~= "gather" and tab ~= "items"
 	if ui.trackedBtn then
 		ui.trackedBtn:SetShown(showTracked)
 		if ui.trackedBtn.SetToggleState then
@@ -132,8 +126,6 @@ local function SyncToolbarToggles()
 		local wantHint
 		if tab == "gather" then
 			wantHint = "Search materials or zones..."
-		elseif tab == "drops" then
-			wantHint = "Search rare & world drops, mobs, zones..."
 		elseif tab == "items" then
 			wantHint = "Search items, bosses, BoE, dungeons, slots..."
 		else
@@ -210,9 +202,6 @@ local function UpdateChromeLayout()
 		end
 		ui.gatherSelect:Hide()
 	end
-	if ui.dropsBar and (searching or inDetails or tab ~= "drops") then
-		ui.dropsBar:Hide()
-	end
 	if ui.itemsClassBar and (searching or inDetails or tab ~= "items") then
 		ui.itemsClassBar:Hide()
 	end
@@ -245,7 +234,6 @@ local function UpdateChromeLayout()
 	local clickQ = (onBaseLayer and ns.ActiveFocusQuest) and ns.ActiveFocusQuest() or nil
 	local focused = onBaseLayer and ((ns.Focused and ns.Focused()) or (clickQ ~= nil))
 	local gatherSearching = (not searching) and (tab == "gather") and (ns.GatherSearchText and ns.GatherSearchText() ~= "")
-	local dropsSearching = (not searching) and (tab == "drops") and (ns.DropsSearchText and ns.DropsSearchText() ~= "")
 	local itemsSearching = (not searching) and (tab == "items") and (ns.ItemsSearchText and ns.ItemsSearchText() ~= "")
 	if searching then
 		ui.layerBar:ClearAllPoints()
@@ -262,12 +250,10 @@ local function UpdateChromeLayout()
 		ui.layerBar.actionBtn.mode = "search"
 		ui.layerBar:Show()
 		curY = curY - 34
-	elseif gatherSearching or dropsSearching or itemsSearching then
+	elseif gatherSearching or itemsSearching then
 		local tot
 		if gatherSearching then
 			tot = (ns.GatherSearchCount and ns.GatherSearchCount()) or 0
-		elseif dropsSearching then
-			tot = (ns.DropsSearchCount and ns.DropsSearchCount()) or 0
 		else
 			tot = (ns.ItemsSearchCount and ns.ItemsSearchCount()) or 0
 		end
@@ -418,6 +404,9 @@ local function UpdateChromeLayout()
 			for _, btn in ipairs(ui.gatherSkillBar.btns) do
 				btn:SetToggleState((not gatherSearching) and btn.skillKey == curSkill, btn.skillLabel, btn.skillLabel)
 			end
+			if ui.farmClustersBtn and ui.farmClustersBtn.SetToggleState then
+				ui.farmClustersBtn:SetToggleState(ns.db ~= nil and ns.db.farmClusters == true, "Clusters: ON", "Clusters: OFF")
+			end
 			ui.gatherSkillBar:Show()
 			curY = curY - 30
 		end
@@ -436,18 +425,6 @@ local function UpdateChromeLayout()
 			end
 			ui.gatherSelect:Show()
 			curY = curY - 28
-		end
-	elseif not searching and not inDetails and tab == "drops" then
-		if ui.dropsBar then
-			local curFlt = ns.DropsFilter and ns.DropsFilter() or "all"
-			ui.dropsBar:ClearAllPoints()
-			ui.dropsBar:SetPoint("TOPLEFT", LIST_PAD, curY)
-			ui.dropsBar:SetPoint("TOPRIGHT", -LIST_PAD, curY)
-			for _, btn in ipairs(ui.dropsBar.btns) do
-				btn:SetToggleState(btn.filterKey == curFlt, btn.filterLabel, btn.filterLabel)
-			end
-			ui.dropsBar:Show()
-			curY = curY - 26
 		end
 	elseif not searching and not inDetails and tab == "items" then
 		if ui.itemsClassBar then
@@ -1649,6 +1626,15 @@ function ns.InitPanel()
 		prevSBtn = sbBtn
 		gatherSkillBar.btns[#gatherSkillBar.btns + 1] = sbBtn
 	end
+	ui.farmClustersBtn = ToolbarTogglePill(gatherSkillBar, 94, function()
+		if ns.ToggleFarmClusters then ns.ToggleFarmClusters() end
+	end, function()
+		if ns.db and ns.db.farmClusters == true then
+			return "Farming Node Clusters: ON", "Painting known high-density Mining (gold), Herbalism (green), and Fishing (blue) node clusters on the world map.\nWhile on the Gathering tab, clusters filter automatically to your selected skill or material.\nHover any painted area for materials; Shift/Ctrl-click to drop a waypoint.\nClick to hide painted farming clusters (/dmap clusters)."
+		end
+		return "Farming Node Clusters: OFF", "Click to paint known high-density Mining, Herbalism, and Fishing farming node clusters directly on the world map (/dmap clusters)."
+	end)
+	ui.farmClustersBtn:SetPoint("RIGHT", gatherSkillBar, "RIGHT", 0, 0)
 	gatherSkillBar:Hide()
 
 	-- Material type selector dropdown right below the Gathering skill pills (scoped to active skill)
@@ -1691,40 +1677,16 @@ function ns.InitPanel()
 				root:CreateTitle(("|c%s%s|r"):format((spec and spec.color) or "ffffd200", (spec and spec.menuTitle) or "Materials"))
 				for _, e in ipairs(list) do
 					local nz = e.zones and #e.zones or 0
-					local lbl = ("|T%s:13:13:0:0:64:64:5:59:5:59|t |c%s%s|r |cff999999(%d %s)|r"):format(
-						tostring(e.icon or 134400), e.color or "ffe6b36a", e.name or "", nz, nz == 1 and "zone" or "zones")
+					local matLbl = ns.FormatGatherMaterialLabel and ns.FormatGatherMaterialLabel(e, true)
+						or ("|c%s%s|r"):format(e.color or "ffe6b36a", e.name or "")
+					local lbl = ("|T%s:13:13:0:0:64:64:5:59:5:59|t %s |cff999999- %d %s|r"):format(
+						tostring(e.icon or 134400), matLbl, nz, nz == 1 and "zone" or "zones")
 					root:CreateRadio(lbl, IsSelectedMat, OnPickMat, e.entryKey)
 				end
 			end
 		end)
 		ui.gatherSelect = gatherSelect
 	end
-
-	-- Category filter pill bar at the top of the World Drops tab
-	local dropsBar = CreateFrame("Frame", nil, content)
-	ui.dropsBar = dropsBar
-	dropsBar:SetHeight(22)
-	dropsBar.btns = {}
-	local dDefs = ns.DROPS_FILTER_DEFS or {}
-	local prevDBtn = nil
-	for _, fd in ipairs(dDefs) do
-		local fKey, fLbl, fTip = fd.key, fd.label, fd.tip
-		local dbBtn = ToolbarTogglePill(dropsBar, fd.w or 44, function()
-			if ns.SetDropsFilter then ns.SetDropsFilter(fKey) end
-		end, function()
-			return fLbl, fTip
-		end)
-		dbBtn.filterKey = fKey
-		dbBtn.filterLabel = fLbl
-		if prevDBtn then
-			dbBtn:SetPoint("LEFT", prevDBtn, "RIGHT", 3, 0)
-		else
-			dbBtn:SetPoint("LEFT", dropsBar, "LEFT", 0, 0)
-		end
-		prevDBtn = dbBtn
-		dropsBar.btns[#dropsBar.btns + 1] = dbBtn
-	end
-	dropsBar:Hide()
 
 	-- Zone selector dropdown at the top of the Zone tab (independent from Dungeon tab selection)
 	local zoneSelect = TryTemplate("DropdownButton", nil, content, "WowStyle1DropdownTemplate")

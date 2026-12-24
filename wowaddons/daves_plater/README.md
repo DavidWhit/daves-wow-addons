@@ -1,10 +1,10 @@
-# Dave Plater (`daves_plater`)
+# Dave's Plater (`daves_plater`)
 
 Clean-room, ultra-optimized **WoW: Forever** (`Interface 16001`) nameplate replacement with a full **12-tab Plater-parity configuration suite** aligned with Dave's translucent brass/gold HUD look and feel — zero Ace3/DetailsFramework bloat, zero idle polling, 100% secret-value safe.
 
 ## Opening Settings
 
-- Type **`/dplater`** (or **`/daveplater`**) in chat, **left-click** Dave Plater in the minimap Addon Compartment, OR go to **`Esc > Options > AddOns > Dave Plater`** and click **`Open /dplater`**.
+- Type **`/dplater`** (or **`/daveplater`**) in chat, **left-click** Dave's Plater in the minimap Addon Compartment, OR go to **`Esc > Options > AddOns > Dave's Plater`** and click **`Open /dplater`**.
 
 ## Full 12-Tab Configuration Suite
 
@@ -26,8 +26,8 @@ Clean-room, ultra-optimized **WoW: Forever** (`Interface 16001`) nameplate repla
 ## Slash Commands
 
 ```text
-/dplater            open or close the 12-tab Dave Plater configuration window (/daveplater alias)
-/dplater toggle     enable or disable Dave Plater (restores Blizzard plates cleanly)
+/dplater            open or close the 12-tab Dave's Plater configuration window (/daveplater alias)
+/dplater toggle     enable or disable Dave's Plater (restores Blizzard plates cleanly)
 /dplater cvars      reapply all nameplate CVars outside combat
 /dplater reset      reset active profile to Default preset
 /dplater version    print loaded version and active profile name

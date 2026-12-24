@@ -61,6 +61,7 @@ local view = {
 	win = nil, builtSeamless = false,
 	checkedScale = nil, checkedX = nil, checkedY = nil, checkedW = nil, checkedH = nil,
 	wasAnimating = false,
+	wasDungeonView = false,
 	curMap = nil, curViewZone = nil, curScale = nil, curZoom = nil, curStitchZoom = nil, curW = nil, curH = nil,
 	dirty = true, panelNotified = false, hoverPin = nil, lastCX = nil, lastCY = nil, searchSet = nil,
 }
@@ -126,6 +127,7 @@ local function SyncOverlayLevel()
 		if view.hot then view.hot:SetFrameLevel(level + 1) end
 		for _, b in ipairs(view.portBtns) do b:SetFrameLevel(level + 1) end
 	end
+	if ns.SyncFarmClusterLevel then ns.SyncFarmClusterLevel() end
 end
 
 local function WindowStale(flying)
@@ -642,6 +644,9 @@ local function Rebuild(duringFlight)
 
 	local openMapDungeons = SyncOpenMapPinSets()
 	UpdateNonStitchedPorts()
+	if ns.RebuildFarmClusters then
+		ns.RebuildFarmClusters(view.curMap, view.curW, view.curH, view.builtSeamless, view.lodZoom)
+	end
 
 	if canBuild then
 		local u, v, zoom
@@ -769,10 +774,16 @@ end
 OnUpdate = function()
 	local stitch = ns.StitchWorld()
 	if stitch and stitch.DungeonViewShown and stitch.DungeonViewShown() then
+		view.wasDungeonView = true
 		if ns.UpdateMapBanner then ns.UpdateMapBanner(true) end
+		if ns.HideFarmClusters then ns.HideFarmClusters() end
 		if view.hoverPin then SetHover(nil) end
 		view.lastCX = nil
 		return
+	end
+	if view.wasDungeonView then
+		view.wasDungeonView = false
+		view.dirty = true
 	end
 	local map = WorldMapFrame:GetMapID()
 	local canvas = WorldMapFrame:GetCanvas()
@@ -878,18 +889,24 @@ OnUpdate = function()
 		or (sz and (not view.curStitchZoom or math.abs(sz - view.curStitchZoom) > sz * 0.005)) then
 		view.curScale, view.curZoom, view.curStitchZoom = scale, zoom, sz
 		Resize()
+		if ns.RescaleFarmClusters then
+			ns.RescaleFarmClusters(seamless, view.curMap, view.curW, view.curH, view.lodZoom)
+		end
 		if view.hoverPin then
 			local s = PinSize(view.hoverPin) * (HIT_R * 2)
 			view.hot:SetSize(s, s)
 		end
 	end
 	if ns.UpdateMapBanner then ns.UpdateMapBanner(false) end
-	if #view.shown == 0 then
+	local hasClusters = ns.HasShownFarmClusters and ns.HasShownFarmClusters() or false
+	if #view.shown == 0 and not hasClusters then
 		if view.hoverPin then SetHover(nil) end
+		if ns.UpdateFarmClusterHover then ns.UpdateFarmClusterHover(nil, nil, false) end
 		return
 	end
 	if animating or not ns.IsHoveringCanvas() then
 		if view.hoverPin then SetHover(nil) end
+		if ns.UpdateFarmClusterHover then ns.UpdateFarmClusterHover(nil, nil, false) end
 		view.lastCX = nil
 		return
 	end
@@ -901,7 +918,11 @@ OnUpdate = function()
 	if not cx then cx, cy = WorldMapFrame:GetNormalizedCursorPosition() end
 	if cx == view.lastCX and cy == view.lastCY then return end
 	view.lastCX, view.lastCY = cx, cy
-	SetHover(PinAt(cx, cy))
+	local hitPin = #view.shown > 0 and PinAt(cx, cy) or nil
+	SetHover(hitPin)
+	if ns.UpdateFarmClusterHover then
+		ns.UpdateFarmClusterHover(cx, cy, hitPin ~= nil)
+	end
 end
 
 function ns.Refresh()
@@ -1051,8 +1072,11 @@ local function Init()
 	overlay:SetScript("OnUpdate", OnUpdate)
 	overlay:SetScript("OnHide", function()
 		if view.hoverPin then SetHover(nil) end
+		if ns.UpdateFarmClusterHover then ns.UpdateFarmClusterHover(nil, nil, false) end
 		view.lastCX, view.lastCY = nil, nil
 	end)
+
+	if ns.InitFarmClusters then ns.InitFarmClusters(canvas) end
 
 	local hot = CreateFrame("Button", nil, overlay)
 	view.hot = hot

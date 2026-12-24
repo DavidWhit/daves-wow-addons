@@ -332,7 +332,6 @@ end
 local function HasSearchText()
 	return ui.found ~= nil
 		or (ns.GatherSearchText and ns.GatherSearchText() ~= "")
-		or (ns.DropsSearchText and ns.DropsSearchText() ~= "")
 		or (ns.ItemsSearchText and ns.ItemsSearchText() ~= "")
 		or (ui.lastSearchText and ui.lastSearchText ~= "")
 end
@@ -342,20 +341,14 @@ local function ApplySearchText(raw)
 	local text = NormalizeSearchText(raw)
 	ui.lastSearchText = text
 	local curTab = ns.db and ns.db.panelTab
-	if curTab == "gather" or curTab == "drops" or curTab == "items" then
+	if curTab == "gather" or curTab == "items" then
 		ui.found = nil
 		ui.searchOriginMap = nil
 		if curTab == "gather" then
-			if ns.SetDropsSearch then ns.SetDropsSearch("") end
 			if ns.SetItemsSearch then ns.SetItemsSearch("") end
 			if ns.SetGatherSearch then ns.SetGatherSearch(text) end
-		elseif curTab == "drops" then
-			if ns.SetGatherSearch then ns.SetGatherSearch("") end
-			if ns.SetItemsSearch then ns.SetItemsSearch("") end
-			if ns.SetDropsSearch then ns.SetDropsSearch(text) end
 		else
 			if ns.SetGatherSearch then ns.SetGatherSearch("") end
-			if ns.SetDropsSearch then ns.SetDropsSearch("") end
 			if ns.SetItemsSearch then ns.SetItemsSearch(text) end
 		end
 		if ns.IsSearchActive and ns.IsSearchActive() then
@@ -364,7 +357,6 @@ local function ApplySearchText(raw)
 		return
 	end
 	if ns.SetGatherSearch then ns.SetGatherSearch("") end
-	if ns.SetDropsSearch then ns.SetDropsSearch("") end
 	if ns.SetItemsSearch then ns.SetItemsSearch("") end
 	if #text < 2 or not D then
 		ui.found = nil
@@ -420,7 +412,7 @@ function ns.RunSearch()
 		ui.detailPin = nil
 	end
 	local curTab = ns.db and ns.db.panelTab
-	if curTab == "gather" or curTab == "drops" or curTab == "items" then
+	if curTab == "gather" or curTab == "items" then
 		ApplySearchText(raw)
 		if ns.OnLayerChanged then ns.OnLayerChanged() end
 		return
@@ -677,7 +669,6 @@ local TAB_NAMES = {
 	zone = "Zone",
 	dungeon = "Dungeon",
 	gather = "Gathering",
-	drops = "World Drops",
 	items = "Dungeon Items",
 }
 
@@ -700,13 +691,6 @@ local function CaptureNavEntry(reason)
 			_, _, matEntry, matSpec = ns.GatherSelectState()
 		end
 		labelName = (matEntry and matEntry.name) or (matSpec and matSpec.skill) or "Mining"
-	elseif curTab == "drops" then
-		local flt = ns.DropsFilter and ns.DropsFilter() or "all"
-		if flt ~= "all" and ns.DROPS_FILTER_DEFS then
-			for _, fd in ipairs(ns.DROPS_FILTER_DEFS) do
-				if fd.key == flt then labelName = fd.label; break end
-			end
-		end
 	elseif curTab == "items" then
 		local clsKey = ns.DungeonItemsClass and ns.DungeonItemsClass() or "ALL"
 		local clsLbl = nil
@@ -753,7 +737,6 @@ local function CaptureNavEntry(reason)
 		detailPin = ui.detailPin,
 		gatherSkill = ns.GatherSkill and ns.GatherSkill() or "m",
 		selectedMaterial = ns.SelectedGatherMaterial and ns.SelectedGatherMaterial() or nil,
-		dropsFilter = ns.DropsFilter and ns.DropsFilter() or "all",
 		itemsClass = ns.DungeonItemsClass and ns.DungeonItemsClass() or "ALL",
 		itemsDungeon = ns.DungeonItemsDungeon and ns.DungeonItemsDungeon() or "__all__",
 	}
@@ -783,7 +766,6 @@ local function PushNavState(reason)
 		and top.detailQuestID == entry.detailQuestID
 		and (top.gatherSkill or "m") == (entry.gatherSkill or "m")
 		and top.selectedMaterial == entry.selectedMaterial
-		and (top.dropsFilter or "all") == (entry.dropsFilter or "all")
 		and (top.itemsClass or "ALL") == (entry.itemsClass or "ALL")
 		and (top.itemsDungeon or "__all__") == (entry.itemsDungeon or "__all__")
 		and ((not top.mapState and not entry.mapState) or (top.mapState and entry.mapState and top.mapState.map == entry.mapState.map)) then
@@ -805,7 +787,6 @@ local function PruneSameHistoryTop()
 	local dungShown = ns.IsDungeonViewShown and ns.IsDungeonViewShown() or false
 	local curGatherSkill = ns.GatherSkill and ns.GatherSkill() or "m"
 	local curSelMat = ns.SelectedGatherMaterial and ns.SelectedGatherMaterial() or nil
-	local curDropsFilter = ns.DropsFilter and ns.DropsFilter() or "all"
 	local curItemsClass = ns.DungeonItemsClass and ns.DungeonItemsClass() or "ALL"
 	local curItemsDungeon = ns.DungeonItemsDungeon and ns.DungeonItemsDungeon() or "__all__"
 	while #ui.history > 0 do
@@ -821,7 +802,6 @@ local function PruneSameHistoryTop()
 			and top.detailQuestID == ui.detailQuestID
 			and (top.gatherSkill or "m") == curGatherSkill
 			and top.selectedMaterial == curSelMat
-			and (top.dropsFilter or "all") == curDropsFilter
 			and (top.itemsClass or "ALL") == curItemsClass
 			and (top.itemsDungeon or "__all__") == curItemsDungeon then
 			table.remove(ui.history)
@@ -907,7 +887,6 @@ function ns.GoBack()
 			ns.SetGatherSkill(wantSkill, true, true)
 		end
 	end
-	if ns.SetDropsFilter then ns.SetDropsFilter(entry.dropsFilter or "all", true, true) end
 	if entry.itemsClass and ns.SetDungeonItemsClass then
 		ns.SetDungeonItemsClass(entry.itemsClass, true, true)
 	end
@@ -1653,7 +1632,6 @@ function ns.SelectSidebarTab(tabKey)
 	local curTab = ns.db.panelTab or "layers"
 	local searching = ui.found ~= nil
 	local hasGatherSearch = (curTab == "gather") and (ns.GatherSearchText and ns.GatherSearchText() ~= "")
-	local hasDropsSearch = (curTab == "drops") and (ns.DropsSearchText and ns.DropsSearchText() ~= "")
 	local hasItemsSearch = (curTab == "items") and (ns.ItemsSearchText and ns.ItemsSearchText() ~= "")
 	local dungShown = ns.IsDungeonViewShown and ns.IsDungeonViewShown() or false
 
@@ -1667,24 +1645,6 @@ function ns.SelectSidebarTab(tabKey)
 			end
 			if ns.SelectedGatherMaterial and ns.SelectedGatherMaterial() ~= nil and ns.SelectGatherMaterial then
 				ns.SelectGatherMaterial("__all__", true)
-				return
-			end
-			if ui.scrollPx > 0 then
-				ui.scrollPx = 0
-				if ui.lastKey then ui.scrollByKey[ui.lastKey] = 0 end
-				if ns.RenderPanelRows then ns.RenderPanelRows() end
-			end
-			return
-		end
-		if tabKey == "drops" then
-			Sound("IG_CHARACTER_INFO_TAB")
-			if hasDropsSearch then
-				SetSearchQuiet("")
-				if ns.OnLayerChanged then ns.OnLayerChanged() end
-				return
-			end
-			if ns.DropsFilter and ns.DropsFilter() ~= "all" and ns.SetDropsFilter then
-				ns.SetDropsFilter("all", true)
 				return
 			end
 			if ui.scrollPx > 0 then

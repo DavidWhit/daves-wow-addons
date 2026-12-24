@@ -1,0 +1,21 @@
+## Interface: 16001
+## Title: Dave's Swap
+## Notes: Clean-room Forever-native layer and shard swapper and host. /swap
+## Author: Dave
+## Version: 0.1.3
+## SavedVariables: daves_swapDB
+## IconTexture: Interface\AddOns\daves_swap\Media\icon
+## AddonCompartmentFunc: daves_swap_OnAddonCompartmentClick
+
+Core.lua
+EditModeDialog.lua
+EditMode.lua
+Detector.lua
+Rules.lua
+Comms.lua
+WhoSearch.lua
+HostEngine.lua
+SwapEngine.lua
+MiniBar.lua
+Panel.lua
+Options.lua

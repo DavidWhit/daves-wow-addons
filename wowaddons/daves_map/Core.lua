@@ -244,7 +244,7 @@ ns.NO_DATA = "Tell Dave to give me the data file."   -- shown in chat and on the
 
 local DEFAULTS = {
 	enabled = true,         -- draw the layer on the world map
-	panelTab = "tracker",   -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon" | "gather" | "drops" | "items"
+	panelTab = "tracker",   -- active left-rail tab: "layers" | "tracker" | "zone" | "dungeon" | "gather" | "items"
 	pinScale = 1.0,         -- pin size
 	panelScale = 1.0,       -- Dave's Map window scale (0.5..1.5, matching daves_sack)
 	background = 0.8,       -- Dave's Map background opacity (0.2..1.0, matching daves_sack)
@@ -257,8 +257,9 @@ local DEFAULTS = {
 	minimalQuestInfo = false,   -- minimal quest rows only (hides chains, chain steps, reward items, and Starter/XP columns)
 	mapBanner = true,       -- bottom-center minimizable zone level bracket & coordinates pill on the map canvas
 	mapBannerGather = true, -- show zone gathering materials (Ore, Herbs, Skin, Fish) below coordinates in the map banner
-	mapBannerMyProfOnly = false, -- filter map banner gathering materials to the character's learned professions
+	mapBannerMyProfOnly = false, -- filter map banner gathering materials and painted node clusters to learned professions
 	mapBannerMinimized = false,  -- collapse the bottom map banner into a compact 'Map Info' button
+	farmClusters = true,    -- paint known high-density Mining, Herbalism, and Fishing node clusters on the world map
 	nodeShimmer = false,    -- optional loot-style golden sparkle on soft-interact harvestable nodes (NodeShimmer.lua)
 	questSort = "lvl",      -- "lvl" | "xp" | "starter" | "name"
 	questSortAsc = true,    -- sort direction for questSort
@@ -446,8 +447,7 @@ function ns:ADDON_LOADED(name)
 	ns.SyncOpenMapTransports()
 	if daves_mapDB.panelTab ~= "layers" and daves_mapDB.panelTab ~= "tracker"
 		and daves_mapDB.panelTab ~= "zone" and daves_mapDB.panelTab ~= "dungeon"
-		and daves_mapDB.panelTab ~= "gather" and daves_mapDB.panelTab ~= "drops"
-		and daves_mapDB.panelTab ~= "items" then
+		and daves_mapDB.panelTab ~= "gather" and daves_mapDB.panelTab ~= "items" then
 		daves_mapDB.panelTab = "tracker"
 	end
 
@@ -565,6 +565,9 @@ SlashCmdList["DAVES_MAP"] = function(msg)
 		if ns.NotifySetting then ns.NotifySetting("enabled") end
 		if ns.RefreshOptions then ns.RefreshOptions() end
 		if ns.Refresh then ns.Refresh() end
+	elseif msg == "clusters" or msg == "farm" then
+		local on = ns.ToggleFarmClusters and ns.ToggleFarmClusters() or false
+		ns.Print(on and "farming node clusters on." or "farming node clusters off.")
 	elseif msg == "panel" then
 		ns.Print("Dave's Map opens and closes automatically with the world map (M).")
 	elseif msg == "zone" then
@@ -628,7 +631,7 @@ SlashCmdList["DAVES_MAP"] = function(msg)
 			mod:Diag()
 		end
 	else
-		ns.Print("commands: /dmap [toggle | reset | options | style | check [questID] | calib | pos | zone [sync] | group | seamless | version]")
+		ns.Print("commands: /dmap [toggle | clusters | reset | options | style | check [questID] | calib | pos | zone [sync] | group | seamless | version]")
 	end
 end
 

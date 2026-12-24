@@ -5,7 +5,7 @@
 
 local _, ns = ...
 
-local WIN_W, WIN_H = 700, 566
+local WIN_W, WIN_H = 740, 566
 local PAD = 16
 
 local ui = {
@@ -24,12 +24,13 @@ local ui = {
 	scrollChild = nil,
 	emptyNote = nil,
 	footerNote = nil,
+	btnSaveAll = nil,
 	btnLoadAll = nil,
 	btnResetSpec = nil,
 	cards = {},
 	dropdowns = {},
 	selectedSpec = 1,
-	selectedBar = 2,
+	selectedBar = 1,
 	syncingChecks = false,
 	refreshQueued = false,
 }
@@ -117,10 +118,10 @@ end
 local function BuildBarSelectorStrip(f)
 	local barHdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	barHdr:SetPoint("TOPLEFT", PAD, -90)
-	barHdr:SetText("1. Choose which Blizzard action bars swap with your stance (left-click to edit, right-click to toggle):")
+	barHdr:SetText("1. Select an action bar (Bar 1 = native backup; Bars 2-8 = stance swap; right-click to toggle):")
 
-	local barBtnW = 90
-	local barBtnGap = 6
+	local barBtnW = 84
+	local barBtnGap = 5
 	for idx = 1, #ns.BARS do
 		local bar = ns.BARS[idx]
 		local b = CreateFrame("Button", nil, f)
@@ -153,6 +154,9 @@ local function BuildBarSelectorStrip(f)
 
 		local t2 = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 		t2:SetPoint("BOTTOM", 2, 5)
+		t2:SetWidth(barBtnW - 6)
+		t2:SetJustifyH("CENTER")
+		t2:SetWordWrap(false)
 		t2:SetText(bar.desc)
 		b.descText = t2
 
@@ -169,9 +173,16 @@ local function BuildBarSelectorStrip(f)
 		b:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
 			GameTooltip:SetText(bar.name .. " (" .. bar.desc .. ")", 1, 0.82, 0)
-			GameTooltip:AddLine("Default storage: Page " .. bar.defaultPage, 0.85, 0.85, 0.85)
-			GameTooltip:AddLine("Blizzard Options: " .. (ns.IsBlizzardBarShown(barIndex) and "Visible" or "Hidden"), 0.85, 0.85, 0.85)
-			GameTooltip:AddLine("Left-click to edit stances | Right-click to toggle swapping", 0.55, 0.9, 0.55)
+			if bar.isNativeMainBar then
+				local cfg = ns.EnsureBarConfig(GetViewedSpec(), barIndex)
+				GameTooltip:AddLine("Blizzard swaps Action Bar 1 natively for stances/forms.", 0.85, 0.85, 0.85)
+				GameTooltip:AddLine("Save/Load backup: " .. (cfg.enabled and "Included" or "Excluded"), 0.85, 0.85, 0.85)
+				GameTooltip:AddLine("Left-click to save/edit stances | Right-click to toggle backup", 0.55, 0.9, 0.55)
+			else
+				GameTooltip:AddLine("Default storage: Page " .. bar.defaultPage, 0.85, 0.85, 0.85)
+				GameTooltip:AddLine("Blizzard Options: " .. (ns.IsBlizzardBarShown(barIndex) and "Visible" or "Hidden"), 0.85, 0.85, 0.85)
+				GameTooltip:AddLine("Left-click to edit stances | Right-click to toggle swapping", 0.55, 0.9, 0.55)
+			end
 			GameTooltip:Show()
 		end)
 		b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -234,7 +245,7 @@ local function BuildConfigWindow()
 
 	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
-	sub:SetText("Per-character stance & Dual Spec bar swapping (Action Bar 1 swaps natively)")
+	sub:SetText("Per-character stance & Dual Spec action bar swapper + Action Bar 1 save/load backup")
 
 	-- Use UIPanelCloseButtonNoScripts so closing during combat never calls HideUIPanel().
 	local closeBtn = CreateFrame("Button", nil, f, "UIPanelCloseButtonNoScripts")
@@ -296,7 +307,7 @@ local function BuildConfigWindow()
 	BuildBarSelectorStrip(f)
 
 	-- Selected bar control row
-	local chkBarSwap = ns.CreateCheck(f, "Swap Action Bar 2 when changing stance", "When enabled, this bar automatically switches pages (or saved layouts) whenever your stance/form changes.", function(checked)
+	local chkBarSwap = ns.CreateCheck(f, "Swap Action Bar 2 when changing stance", "For Action Bar 1: include Bar 1 in Save Current Stance, Save All, Load All Saved, and Dual Spec Auto-Load (Blizzard still swaps Bar 1 natively). For Bars 2-8: enable stance swapping and backup.", function(checked)
 		ns.SetBarSwapEnabled(GetViewedSpec(), ui.selectedBar, checked)
 		ns.RefreshConfigUI()
 	end, IsSyncingChecks)
@@ -305,9 +316,12 @@ local function BuildConfigWindow()
 
 	local btnAuto = ns.CreateFlatButton(f, 146, 22, "Auto-Assign Free Bars", function()
 		local specIdx = GetViewedSpec()
-		local cfg = ns.EnsureBarConfig(specIdx, ui.selectedBar)
-		if not cfg.enabled then
-			cfg.enabled = true
+		local selBar = ns.GetBarByIndex(ui.selectedBar)
+		if selBar and not selBar.isNativeMainBar then
+			local cfg = ns.EnsureBarConfig(specIdx, ui.selectedBar)
+			if not cfg.enabled then
+				cfg.enabled = true
+			end
 		end
 		local bars, combatSlots, oocSlots = ns.AutoAssignAllEnabledBars(specIdx)
 		if specIdx == ns.GetEffectiveSpecIndex() then
@@ -319,7 +333,7 @@ local function BuildConfigWindow()
 			oocSlots > 0 and (", " .. oocSlots .. " out-of-combat fallback(s)") or ""
 		))
 		ns.RefreshConfigUI()
-	end, "Automatically assign hidden Blizzard action bars and Extra Page 2 to each stance without colliding with visible bars.")
+	end, "Automatically assign hidden Blizzard action bars (Bars 6-8) and Extra Page 2 to each stance without colliding with visible bars.")
 	btnAuto:SetPoint("TOPRIGHT", -PAD, -155)
 	ui.btnAutoAssign = btnAuto
 
@@ -334,10 +348,10 @@ local function BuildConfigWindow()
 		if n > 0 then
 			ns.Print(("Saved %d enabled bar(s) for %s (%s)."):format(n, ns.GetStanceName(formId), ns.GetSpecLabel(specIdx)))
 		else
-			ns.Print("Enable at least one bar above before saving.")
+			ns.Print("Enable Bar 1 backup or at least one swapped bar above before saving.")
 		end
 		ns.RefreshConfigUI()
-	end, "Snapshot all enabled bars for your currently active stance into this spec's Dual Spec storage.")
+	end, "Snapshot Action Bar 1 (if included) and all enabled Bars 2-8 for your currently active stance.")
 	btnSaveCur:SetPoint("RIGHT", btnAuto, "LEFT", -6, 0)
 	ui.btnSaveCurrent = btnSaveCur
 
@@ -372,20 +386,20 @@ local function BuildConfigWindow()
 
 	-- Footer
 	local footer = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	footer:SetPoint("BOTTOMLEFT", PAD, 20)
-	footer:SetWidth(410)
+	footer:SetPoint("BOTTOMLEFT", PAD, 14)
+	footer:SetWidth(368)
 	footer:SetJustifyH("LEFT")
 	footer:SetWordWrap(true)
 	ui.footerNote = footer
 
-	local btnReset = ns.CreateFlatButton(f, 92, 22, "Reset Spec", function()
+	local btnReset = ns.CreateFlatButton(f, 86, 22, "Reset Spec", function()
 		local specIdx = GetViewedSpec()
 		StaticPopup_Show("DAVES_STANCEBARS_RESET_SPEC", ns.GetSpecLabel(specIdx), nil, specIdx)
 	end, "Clear all stance mappings and saved layouts for the selected spec on this character.")
 	btnReset:SetPoint("BOTTOMRIGHT", -PAD, 16)
 	ui.btnResetSpec = btnReset
 
-	local btnLoadAll = ns.CreateFlatButton(f, 146, 22, "Load All Saved (Spec)", function()
+	local btnLoadAll = ns.CreateFlatButton(f, 116, 22, "Load All Saved", function()
 		if InCombatLockdown() then
 			ns.Print("Cannot load saved skill layouts while in combat.")
 			return
@@ -408,9 +422,31 @@ local function BuildConfigWindow()
 			ns.Print("No saved layouts found for enabled bars in " .. ns.GetSpecLabel(specIdx) .. ".")
 		end
 		ns.RefreshConfigUI()
-	end, "Restore every saved stance layout in the selected spec onto its assigned action bar pages (out of combat).")
+	end, "Restore every saved stance layout in the selected spec (including Action Bar 1 if enabled) onto its action bar pages (out of combat).")
 	btnLoadAll:SetPoint("RIGHT", btnReset, "LEFT", -6, 0)
 	ui.btnLoadAll = btnLoadAll
+
+	local btnSaveAll = ns.CreateFlatButton(f, 116, 22, "Save All (Spec)", function()
+		local specIdx = GetViewedSpec()
+		if specIdx ~= ns.GetEffectiveSpecIndex() then
+			ns.Print("Switch to this spec before saving live bar slots.")
+			return
+		end
+		local savedLayouts, barCount, skippedStances = ns.SaveAllSpecLayouts(specIdx)
+		if savedLayouts > 0 then
+			ns.Print(("Saved %d stance layout(s) across %d bar(s) for %s%s."):format(
+				savedLayouts,
+				barCount,
+				ns.GetSpecLabel(specIdx),
+				skippedStances > 0 and (" (" .. skippedStances .. " stance(s) skipped - shift into them to save)") or ""
+			))
+		else
+			ns.Print("No readable layouts to save. Enable Bar 1 backup or at least one swapped bar above.")
+		end
+		ns.RefreshConfigUI()
+	end, "Snapshot every readable stance across Action Bar 1 (if included) and all enabled Bars 2-8 in one click so you can restore everything anytime.")
+	btnSaveAll:SetPoint("RIGHT", btnLoadAll, "LEFT", -6, 0)
+	ui.btnSaveAll = btnSaveAll
 
 	RestoreWindowPosition()
 	return f
@@ -470,18 +506,23 @@ function ns.RefreshConfigUI()
 	ui.chkAutoLoad:SetEnabled(ns.db.perSpec and true or false)
 	ui.syncingChecks = false
 
-	-- Action Bar 2..8 selector strip
+	-- Action Bar 1..8 selector strip
 	local profile = ns.GetSpecProfile(viewedSpec)
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
 		local b = ui.barBtns[bar.index]
 		local cfg = profile.bars[bar.index]
-		local isSwapOn = cfg and cfg.enabled and true or false
+		local isEnabled = cfg and cfg.enabled and true or false
 		local isSelected = (ui.selectedBar == bar.index)
 
-		if isSwapOn then
-			b.indicator:SetColorTexture(0.95, 0.78, 0.22, 1.0)
-			b.titleText:SetTextColor(1, 0.85, 0.25)
+		if isEnabled then
+			if bar.isNativeMainBar then
+				b.indicator:SetColorTexture(0.35, 0.85, 0.65, 1.0)
+				b.titleText:SetTextColor(0.55, 0.95, 0.78)
+			else
+				b.indicator:SetColorTexture(0.95, 0.78, 0.22, 1.0)
+				b.titleText:SetTextColor(1, 0.85, 0.25)
+			end
 		else
 			b.indicator:SetColorTexture(0.28, 0.28, 0.32, 0.80)
 			b.titleText:SetTextColor(0.72, 0.72, 0.75)
@@ -501,19 +542,47 @@ function ns.RefreshConfigUI()
 	local selCfg = ns.EnsureBarConfig(viewedSpec, selBar.index)
 	ui.syncingChecks = true
 	ui.chkBarSwap:SetChecked(selCfg.enabled and true or false)
-	ui.chkBarSwap.label:SetText(("Swap %s (%s) on stance change"):format(selBar.name, selBar.desc))
+	if selBar.isNativeMainBar then
+		ui.chkBarSwap.label:SetText("Include Action Bar 1 in Save / Load (Blizzard swaps natively)")
+	else
+		ui.chkBarSwap.label:SetText(("Swap %s (%s) on stance change"):format(selBar.name, selBar.desc))
+	end
 	ui.syncingChecks = false
+
+	ui.btnSaveCurrent:ClearAllPoints()
+	if selBar.isNativeMainBar then
+		ui.btnAutoAssign:Hide()
+		ui.btnSaveCurrent:SetPoint("TOPRIGHT", ui.frame, "TOPRIGHT", -PAD, -155)
+	else
+		ui.btnAutoAssign:Show()
+		ui.btnSaveCurrent:SetPoint("RIGHT", ui.btnAutoAssign, "LEFT", -6, 0)
+	end
 
 	local isViewingActiveSpec = (viewedSpec == effectiveSpec)
 	ui.btnSaveCurrent:SetEnabled(isViewingActiveSpec)
+	ui.btnSaveAll:SetEnabled(isViewingActiveSpec)
 	ui.btnLoadAll:SetEnabled(isViewingActiveSpec and not inCombat)
 
 	-- Populate stance cards
 	local stances, stanceSig = ns.GetCharacterStances()
 	local usageMap = ns.BuildPageUsageMap(profile)
+	local bar1Sharing = selBar.isNativeMainBar and ns.BuildBar1PageSharingMap(stances) or nil
 	local y = -6
 
-	if not selCfg.enabled then
+	if selBar.isNativeMainBar then
+		local mainPage = ns.GetMainActionBarPage()
+		if mainPage ~= 1 then
+			ui.emptyNote:SetText(("|cffffaa44Heads up: Action Bar 1 is currently paged to Page %d (not Page 1). Press Shift+1 to return to your normal/stance bar!|r"):format(mainPage))
+			ui.emptyNote:Show()
+			y = -42
+		elseif not selCfg.enabled then
+			ui.emptyNote:SetText("Action Bar 1 backup is currently OFF. Check the box above to include Bar 1 in Save Current Stance, Save All, Load All Saved, and Dual Spec Auto-Load. Individual Save / Load buttons still work below.")
+			ui.emptyNote:Show()
+			y = -42
+		else
+			ui.emptyNote:Hide()
+		end
+	elseif not selCfg.enabled then
 		ui.emptyNote:SetText(("Swapping is currently OFF for %s. Check the box above (or click Auto-Assign Free Bars) to enable stance swapping for this bar. You can still preview its slots below."):format(selBar.name))
 		ui.emptyNote:Show()
 		y = -42
@@ -532,7 +601,7 @@ function ns.RefreshConfigUI()
 		end
 		card:ClearAllPoints()
 		card:SetPoint("TOPLEFT", ui.scrollChild, "TOPLEFT", 2, y)
-		ns.PopulateStanceCard(card, viewedSpec, selBar, stance, stances, stanceSig, usageMap)
+		ns.PopulateStanceCard(card, viewedSpec, selBar, stance, stances, stanceSig, usageMap, bar1Sharing)
 		card:SetAlpha(selCfg.enabled and 1.0 or 0.72)
 		card:Show()
 		y = y - ns.CARD_LAYOUT.CARD_H - ns.CARD_LAYOUT.CARD_GAP
@@ -563,8 +632,10 @@ function ns.RefreshConfigUI()
 		ui.footerNote:SetText("|cffff6644In combat: page mapping changes are queued and will apply when combat ends.|r")
 	elseif viewedSpec ~= effectiveSpec then
 		ui.footerNote:SetText("|cffffcc44Viewing inactive spec. Click Load All Saved after switching to this spec, or enable Auto-Load Spec.|r")
+	elseif selBar.isNativeMainBar then
+		ui.footerNote:SetText("Tip: Click Save All (Spec) to back up Bar 1 and enabled Bars 2-8 at once; Load All Saved restores anytime.")
 	else
-		ui.footerNote:SetText("Tip: Drag skills onto slots above, or switch stance in-game and drag straight onto your Blizzard bar. Hide backing bars (Bar 6-8) in Esc > Options > Action Bars.")
+		ui.footerNote:SetText("Tip: Drag skills onto slots above, or onto your Blizzard bar in-game. Hide Bars 6-8 in Esc > Options.")
 	end
 end
 

@@ -1,12 +1,9 @@
 -- daves_map / GatherDrops.lua
 -- Single state owner & pure catalog/search/tooltip builder for the `Gathering` (`gather`)
--- and `World Drops` (`drops`) sidebar tabs:
---   * `Gathering`: material selector dropdown (`All Materials` or any Mining/Herbalism/Skinning/Fishing
---     material) with the zones that have each material shown directly underneath as a sub-category,
---     plus live top-bar search across materials and zones.
---   * `World Drops`: full searchable catalog of all known outdoor Rare Spawn drops (`D.drops`) and
---     World Boss, BoE World Epic, World Event/Silithus, Companion Pet, outdoor Recipe, and Farming/Trade
---     drops (`D.worldDrops`) labeled by zone with category filter pills and inline zone expansion.
+-- sidebar tab: skill pills (`Mining`, `Herbalism`, `Skinning`, `Fishing`) + material selector
+-- dropdown (`All <Skill>` or any individual material) with the zones that have each material
+-- shown directly underneath as a collapsible sub-category, plus live top-bar search across
+-- materials and zones.
 
 local _, ns = ...
 
@@ -53,8 +50,8 @@ local MATERIAL_TIER_ORDER = {
 	-- Skinning
 	["Ruined Leather"] = 1, ["Light Leather"] = 2, ["Medium Leather"] = 3,
 	["Heavy Leather"] = 4, ["Thick Leather"] = 5, ["Rugged Leather"] = 6,
-	["Black Dragonscale"] = 7, ["Green Dragonscale"] = 8, ["Blue Dragonscale"] = 9,
-	["Chimera Leather"] = 10, ["Devilsaur Leather"] = 11, ["Frostsaber Leather"] = 12,
+	["Green Dragonscale"] = 7, ["Chimera Leather"] = 8, ["Black Dragonscale"] = 9,
+	["Blue Dragonscale"] = 10, ["Devilsaur Leather"] = 11, ["Frostsaber Leather"] = 12,
 	-- Fishing
 	["Brilliant Smallfish"] = 1, ["Slitherskin Mackerel"] = 2, ["Longjaw Mud Snapper"] = 3,
 	["Deviate Fish"] = 4, ["Loch Frenzy"] = 5, ["Rainbow Fin Albacore"] = 6,
@@ -62,33 +59,43 @@ local MATERIAL_TIER_ORDER = {
 	["Firefin Snapper"] = 10, ["Mithril Head Trout"] = 11, ["Greater Sagefish"] = 12,
 	["Spotted Yellowtail"] = 13, ["Stonescale Eel"] = 14, ["Nightfin Snapper"] = 15,
 	["Sunscale Salmon"] = 16, ["Whitescale Salmon"] = 17, ["Glossy Mightfish"] = 18,
-	["Elemental Water"] = 19, ["Winter Squid"] = 20,
+	["Winter Squid"] = 19, ["Elemental Water"] = 20,
 }
 
-local DROP_META = {
-	wb   = { label = "World Boss",  plural = "World Bosses", color = "ffa335ee", prio = 1, tags = "world boss raid epic outdoor" },
-	we   = { label = "World Epic",  color = "ffa335ee", prio = 2, tags = "world epic boe drop outdoor" },
-	ev   = { label = "World Event", color = "ff66c2ff", prio = 3, tags = "world event invasion silithus abyssal" },
-	pet  = { label = "Pet Drop",    color = "ff59ff73", prio = 4, tags = "companion pet whelpling parrot egg" },
-	rare = { label = "Rare Drop",   color = "ff59d8ff", prio = 5, tags = "rare mob spawn drop" },
-	rec  = { label = "Recipe",      color = "ffe6c873", prio = 6, tags = "recipe pattern plans formula schematic craft" },
-	mat  = { label = "World Drop",  color = "ffd8dde6", prio = 7, tags = "world drop trade reagent farming cloth essence elemental bag" },
+-- Classic / WoW: Forever harvest skill requirements:
+--   Mining / Herbalism = exact node skill required;
+--   Skinning = minimum skill for lowest-level mobs yielding that tier;
+--   Fishing = primary zone bracket effective skill required.
+local MATERIAL_REQ_SKILL = {
+	-- Mining
+	["Copper"] = 1, ["Tin"] = 65, ["Silver"] = 75, ["Iron"] = 125, ["Gold"] = 155,
+	["Mithril"] = 175, ["Truesilver"] = 230, ["Dark Iron"] = 230,
+	["Small Thorium"] = 245, ["Rich Thorium"] = 275, ["Heavy Thorium"] = 300,
+	-- Herbalism
+	["Peacebloom"] = 1, ["Silverleaf"] = 1, ["Earthroot"] = 15, ["Mageroyal"] = 50,
+	["Briarthorn"] = 70, ["Stranglekelp"] = 85, ["Bruiseweed"] = 100,
+	["Wild Steelbloom"] = 115, ["Grave Moss"] = 120, ["Kingsblood"] = 125,
+	["Liferoot"] = 150, ["Fadeleaf"] = 160, ["Goldthorn"] = 170,
+	["Khadgar's Whisker"] = 185, ["Wintersbite"] = 195, ["Firebloom"] = 205,
+	["Purple Lotus"] = 210, ["Arthas' Tears"] = 220, ["Sungrass"] = 230,
+	["Blindweed"] = 235, ["Ghost Mushroom"] = 245, ["Gromsblood"] = 250,
+	["Golden Sansam"] = 260, ["Dreamfoil"] = 270, ["Mountain Silversage"] = 280,
+	["Plaguebloom"] = 285, ["Icecap"] = 290, ["Black Lotus"] = 300,
+	["Demonsage"] = 300, ["Marefoil"] = 300,
+	-- Skinning
+	["Ruined Leather"] = 1, ["Light Leather"] = 1, ["Medium Leather"] = 50,
+	["Heavy Leather"] = 125, ["Thick Leather"] = 175, ["Rugged Leather"] = 225,
+	["Green Dragonscale"] = 205, ["Chimera Leather"] = 245, ["Black Dragonscale"] = 250,
+	["Blue Dragonscale"] = 250, ["Devilsaur Leather"] = 270, ["Frostsaber Leather"] = 275,
+	-- Fishing
+	["Brilliant Smallfish"] = 1, ["Slitherskin Mackerel"] = 1, ["Longjaw Mud Snapper"] = 1,
+	["Deviate Fish"] = 1, ["Loch Frenzy"] = 1, ["Rainbow Fin Albacore"] = 1,
+	["Oily Blackmouth"] = 55, ["Sagefish"] = 55, ["Bristle Whisker Catfish"] = 55,
+	["Firefin Snapper"] = 55, ["Mithril Head Trout"] = 130, ["Greater Sagefish"] = 130,
+	["Spotted Yellowtail"] = 130, ["Stonescale Eel"] = 205, ["Nightfin Snapper"] = 205,
+	["Sunscale Salmon"] = 205, ["Whitescale Salmon"] = 205, ["Glossy Mightfish"] = 205,
+	["Winter Squid"] = 205, ["Elemental Water"] = 330,
 }
-
-ns.DROPS_FILTER_DEFS = {
-	{ key = "all",  label = "All",    w = 32, tip = "Show all known rare and world drops." },
-	{ key = "wb",   label = "Boss",   w = 42, tip = "Show outdoor World Boss drops (Azuregos, Lord Kazzak, Emerald Dragons)." },
-	{ key = "we",   label = "Epic",   w = 40, tip = "Show classic BoE World Epic drops labeled by drop-level zones." },
-	{ key = "ev",   label = "Event",  w = 46, tip = "Show Elemental Invasion and Silithus Abyssal drops." },
-	{ key = "pet",  label = "Pet",    w = 34, tip = "Show outdoor Companion Pet drops (Whelplings, Hyacinth Macaw, Black Tabby)." },
-	{ key = "rare", label = "Rare",   w = 42, tip = "Show outdoor Rare Spawn monster drops labeled by zone and rare mob." },
-	{ key = "rec",  label = "Recipe", w = 52, tip = "Show outdoor-dropped Recipes, Patterns, Plans, Formulas, and Schematics." },
-	{ key = "mat",  label = "Trade",  w = 46, tip = "Show outdoor Farming, Reagent, Essence, Cloth, and Bag drops." },
-}
-
-local PREVIEW_ZONE_LIMIT = 5
-local EXPANDED_ZONES_MAX_COLS = 3
-local EXPANDED_ROW_CHAR_BUDGET = 60
 
 local state = {
 	catalogBuilt = false,
@@ -96,7 +103,6 @@ local state = {
 	gatherByKey = {},
 	gatherGroups = {},
 	gatherGroupByKey = {},
-	dropList = {},
 	mapNameCache = {},
 	spellIconCache = {},
 	gatherSkill = "m",      -- "m" | "h" | "s" | "f"
@@ -104,9 +110,6 @@ local state = {
 	hydratedMaterial = false,
 	gatherQuery = "",
 	gatherMatchCount = 0,
-	dropsFilter = "all",
-	dropsQuery = "",
-	dropsMatchCount = 0,
 	expanded = {},
 }
 
@@ -200,9 +203,8 @@ local function BuildCatalog()
 	wipe(state.gatherByKey)
 	wipe(state.gatherGroups)
 	wipe(state.gatherGroupByKey)
-	wipe(state.dropList)
 
-	-- 1. Invert D.gather[uiMapID] into per-material entries with all zone locations
+	-- Invert D.gather[uiMapID] into per-material entries with all zone locations
 	local byMat = {}
 	local matOrder = {}
 	if D.gather then
@@ -231,15 +233,18 @@ local function BuildCatalog()
 		local spec = GATHER_SPECS[slot.key]
 		local zones = MakeZoneObjects(slot.maps)
 		if #zones > 0 then
+			local reqSkill = MATERIAL_REQ_SKILL[slot.name]
+			local reqStr = reqSkill and tostring(reqSkill) or ""
 			local zNames = {}
 			for _, z in ipairs(zones) do zNames[#zNames + 1] = z.name end
-			local hay = (slot.name .. " " .. spec.label .. " " .. spec.skill .. " " .. spec.tags .. " " .. table.concat(zNames, " ")):lower()
+			local hay = (slot.name .. " " .. reqStr .. " " .. spec.label .. " " .. spec.skill .. " " .. spec.tags .. " " .. table.concat(zNames, " ")):lower()
 			local entry = {
 				entryKey = "g:" .. slot.key .. ":" .. slot.name,
 				kind = "gather",
 				subKind = slot.key,
 				name = slot.name,
 				nameLow = slot.name:lower(),
+				reqSkill = reqSkill,
 				catLabel = spec.label,
 				skillLabel = spec.skill,
 				color = spec.color,
@@ -277,122 +282,6 @@ local function BuildCatalog()
 		local g = grpByKey[entry.subKind]
 		if g then g.items[#g.items + 1] = entry end
 	end
-
-	-- 2. Merge curated/QuestieDB outdoor world drops (`D.worldDrops`) + rare spawn drops (`D.drops`)
-	local dropMap = {}
-	local dropOrder = {}
-
-	local function AddDropRecord(iid, cat, maps, src, rate10, rarePin)
-		if type(iid) ~= "number" or iid <= 0 then return end
-		local nm = (D.iname and D.iname[iid]) or nil
-		if type(nm) ~= "string" or nm == "" then return end
-		local meta = DROP_META[cat] or DROP_META.mat
-		local cur = dropMap[iid]
-		if not cur then
-			cur = {
-				itemID = iid,
-				name = nm,
-				cat = cat,
-				prio = meta.prio,
-				maps = {},
-				sources = {},
-				seenSrc = {},
-				rate10 = rate10 or 0,
-				pin = rarePin,
-			}
-			dropMap[iid] = cur
-			dropOrder[#dropOrder + 1] = cur
-		else
-			if meta.prio < cur.prio then
-				cur.cat = cat
-				cur.prio = meta.prio
-			end
-			if (rate10 or 0) > (cur.rate10 or 0) then
-				cur.rate10 = rate10
-			end
-			if rarePin and not cur.pin then
-				cur.pin = rarePin
-			end
-		end
-		if type(maps) == "table" then
-			for _, m in ipairs(maps) do
-				cur.maps[#cur.maps + 1] = m
-			end
-		elseif type(maps) == "number" and maps > 0 then
-			cur.maps[#cur.maps + 1] = maps
-		end
-		if type(src) == "string" and src ~= "" and not cur.seenSrc[src] then
-			cur.seenSrc[src] = true
-			cur.sources[#cur.sources + 1] = src
-		end
-	end
-
-	if D.worldDrops then
-		for _, rec in ipairs(D.worldDrops) do
-			AddDropRecord(rec[1], rec[2], rec[3], rec[4], rec[5], nil)
-		end
-	end
-
-	if D.drops and D.map and D.title then
-		local dropPins = {}
-		for pin in pairs(D.drops) do
-			if type(pin) == "number" then dropPins[#dropPins + 1] = pin end
-		end
-		table.sort(dropPins)
-		for _, pin in ipairs(dropPins) do
-			local flat = D.drops[pin]
-			local zMap = D.map[pin]
-			if type(zMap) == "number" and zMap > 0 and type(flat) == "table" then
-				local rName = D.title[pin] or ""
-				local rLvl = D.lvl and D.lvl[pin] or 0
-				local srcLabel = (rName ~= "" and rLvl > 0) and ("%s (Lv %d)"):format(rName, rLvl) or rName
-				for k = 1, #flat, 2 do
-					AddDropRecord(flat[k], "rare", zMap, srcLabel, flat[k + 1] or 0, pin)
-				end
-			end
-		end
-	end
-
-	for _, rec in ipairs(dropOrder) do
-		local zones = MakeZoneObjects(rec.maps)
-		if #zones > 0 then
-			local meta = DROP_META[rec.cat] or DROP_META.mat
-			local srcText
-			if #rec.sources == 0 then
-				srcText = ""
-			elseif #rec.sources <= 2 then
-				srcText = table.concat(rec.sources, ", ")
-			else
-				srcText = ("%s (+%d)"):format(rec.sources[1], #rec.sources - 1)
-			end
-			local allSrc = table.concat(rec.sources, " ")
-			local zNames = {}
-			for _, z in ipairs(zones) do zNames[#zNames + 1] = z.name end
-			local hay = (rec.name .. " " .. meta.label .. " " .. meta.tags .. " " .. allSrc .. " " .. table.concat(zNames, " ")):lower()
-			state.dropList[#state.dropList + 1] = {
-				entryKey = "d:" .. tostring(rec.itemID),
-				kind = "drop",
-				subKind = rec.cat,
-				itemID = rec.itemID,
-				name = rec.name,
-				nameLow = rec.name:lower(),
-				catLabel = meta.label,
-				color = meta.color,
-				prio = meta.prio,
-				source = srcText,
-				allSources = rec.sources,
-				pin = rec.pin,
-				rate10 = rec.rate10 or 0,
-				zones = zones,
-				haystack = hay,
-			}
-		end
-	end
-	table.sort(state.dropList, function(a, b)
-		if a.prio ~= b.prio then return a.prio < b.prio end
-		if a.nameLow ~= b.nameLow then return a.nameLow < b.nameLow end
-		return a.itemID < b.itemID
-	end)
 end
 
 local function HydrateSelectedMaterial()
@@ -415,7 +304,7 @@ local function HydrateSelectedMaterial()
 end
 
 ---------------------------------------------------------------------------
--- State Accessors & Controllers (Gathering & World Drops)
+-- State Accessors & Controllers (Gathering)
 ---------------------------------------------------------------------------
 function ns.GatherSkill()
 	HydrateSelectedMaterial()
@@ -442,7 +331,11 @@ function ns.SetGatherSkill(skillKey, silent, skipRefresh, forceReset)
 		if ui.scrollByKey then
 			ui.scrollByKey["gather:skill:" .. skillKey] = 0
 		end
-		if ns.OnLayerChanged then ns.OnLayerChanged() end
+		if ns.db and ns.db.farmClusters and ns.Refresh then
+			ns.Refresh()
+		elseif ns.OnLayerChanged then
+			ns.OnLayerChanged()
+		end
 	end
 	return true
 end
@@ -459,6 +352,37 @@ function ns.GatherSkillMaterials(skillKey)
 	return grp and grp.items or {}, GATHER_SPECS[sk]
 end
 
+function ns.GatherSkillTag(entry)
+	if not (entry and entry.reqSkill) then return nil end
+	local req = entry.reqSkill
+	local ranks = ns.PlayerGatherSkillRanks and ns.PlayerGatherSkillRanks() or nil
+	local myRank = ranks and ranks[entry.subKind] or nil
+	local hex
+	if type(myRank) == "number" then
+		hex = (myRank >= req) and "ff6ee676" or "ffff6666"
+	else
+		hex = "ffb8bec8"
+	end
+	return ("|c%s(%d)|r"):format(hex, req), myRank
+end
+
+function ns.FormatGatherMaterialLabel(entry, colored)
+	if not entry then return "" end
+	local nm = entry.name or ""
+	if not colored then
+		if entry.reqSkill then
+			return ("%s (%d)"):format(nm, entry.reqSkill)
+		end
+		return nm
+	end
+	local namePart = ("|c%s%s|r"):format(entry.color or "ffe6b36a", nm)
+	local tag = ns.GatherSkillTag(entry)
+	if tag then
+		return namePart .. " " .. tag
+	end
+	return namePart
+end
+
 function ns.GatherSelectState()
 	HydrateSelectedMaterial()
 	local sk = state.gatherSkill or "m"
@@ -467,11 +391,21 @@ function ns.GatherSelectState()
 	local entry = selKey and state.gatherByKey[selKey] or nil
 	if entry and entry.subKind == sk then
 		local nz = #entry.zones
-		local lbl = ("%s (%d %s)"):format(
-			entry.name or "",
-			nz,
-			nz == 1 and "zone" or "zones"
-		)
+		local lbl
+		if entry.reqSkill then
+			lbl = ("%s (%d) - %d %s"):format(
+				entry.name or "",
+				entry.reqSkill,
+				nz,
+				nz == 1 and "zone" or "zones"
+			)
+		else
+			lbl = ("%s (%d %s)"):format(
+				entry.name or "",
+				nz,
+				nz == 1 and "zone" or "zones"
+			)
+		end
 		return selKey, lbl, entry, spec
 	end
 	return "__all__", spec.allLabel or "All Materials", nil, spec
@@ -509,7 +443,11 @@ function ns.SelectGatherMaterial(val, silent, skipRefresh, forceReset)
 			local sk = state.gatherSkill or "m"
 			ui.scrollByKey[target and ("gather:sel:" .. target) or ("gather:skill:" .. sk)] = 0
 		end
-		if ns.OnLayerChanged then ns.OnLayerChanged() end
+		if ns.db and ns.db.farmClusters and ns.Refresh then
+			ns.Refresh()
+		elseif ns.OnLayerChanged then
+			ns.OnLayerChanged()
+		end
 	end
 	return true
 end
@@ -521,46 +459,20 @@ end
 function ns.SetGatherSearch(text)
 	local clean = type(text) == "string" and text:lower():match("^%s*(.-)%s*$") or ""
 	if state.gatherQuery ~= clean then
+		local hadQuery = (state.gatherQuery or "") ~= ""
+		local hasQuery = clean ~= ""
 		state.gatherQuery = clean
 		for k, v in pairs(state.expanded) do
 			if v == false then state.expanded[k] = nil end
+		end
+		if hadQuery ~= hasQuery and ns.db and ns.db.farmClusters and ns.Refresh then
+			ns.Refresh()
 		end
 	end
 end
 
 function ns.GatherSearchCount()
 	return state.gatherMatchCount or 0
-end
-
-function ns.DropsFilter()
-	return state.dropsFilter or "all"
-end
-
-function ns.SetDropsFilter(filterKey, silent, skipRefresh)
-	local valid = false
-	for _, fd in ipairs(ns.DROPS_FILTER_DEFS) do
-		if fd.key == filterKey then valid = true; break end
-	end
-	if not valid then filterKey = "all" end
-	if state.dropsFilter == filterKey then return end
-	state.dropsFilter = filterKey
-	if not silent and ns.Sound then
-		ns.Sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
-	end
-	if not skipRefresh and ns.OnLayerChanged then ns.OnLayerChanged() end
-end
-
-function ns.DropsSearchText()
-	return state.dropsQuery or ""
-end
-
-function ns.SetDropsSearch(text)
-	local clean = type(text) == "string" and text:lower():match("^%s*(.-)%s*$") or ""
-	state.dropsQuery = clean
-end
-
-function ns.DropsSearchCount()
-	return state.dropsMatchCount or 0
 end
 
 function ns.ToggleGatherEntryExpanded(entryKey, currentlyOpen)
@@ -620,94 +532,11 @@ local function FormatZoneTag(z, highlight)
 	return namePart
 end
 
-local function ZoneTagPlainLen(z)
-	if z.lo > 0 then
-		local range = z.lo == z.hi and tostring(z.lo) or (z.lo .. "-" .. z.hi)
-		return #z.name + #range + 3
-	end
-	return #z.name
-end
-
 local function ZoneMatchesWords(z, words)
 	for i = 1, #words do
 		if z.nameLow:find(words[i], 1, true) then return true end
 	end
 	return false
-end
-
-local function BuildZonePreview(entry, words)
-	local zones = entry.zones
-	local ordered = zones
-	local matchedMap = nil
-	if #words > 0 then
-		local hits, rest = {}, {}
-		for _, z in ipairs(zones) do
-			if ZoneMatchesWords(z, words) then
-				matchedMap = matchedMap or {}
-				matchedMap[z.mapID] = true
-				hits[#hits + 1] = z
-			else
-				rest[#rest + 1] = z
-			end
-		end
-		if #hits > 0 then
-			ordered = {}
-			for _, z in ipairs(hits) do ordered[#ordered + 1] = z end
-			for _, z in ipairs(rest) do ordered[#ordered + 1] = z end
-		end
-	end
-
-	local shown = math.min(#ordered, PREVIEW_ZONE_LIMIT)
-	local parts = {}
-	for i = 1, shown do
-		local z = ordered[i]
-		if matchedMap and matchedMap[z.mapID] then
-			parts[#parts + 1] = "|cffffd200" .. z.name .. "|r"
-		else
-			parts[#parts + 1] = z.name
-		end
-	end
-	local zText = table.concat(parts, ", ")
-	local rem = #ordered - shown
-	if rem > 0 then
-		zText = zText .. (" |cff888888(+%d more)|r"):format(rem)
-	end
-	local prefix = #ordered == 1 and "|cffb8a06aZone:|r " or "|cffb8a06aZones:|r "
-	if entry.source and entry.source ~= "" then
-		return prefix .. zText .. "  |cff777777-|r  |cffc8cfd8" .. entry.source .. "|r"
-	end
-	return prefix .. zText
-end
-
--- Compact multi-zone wrapped detail rows for expanded World Drops entries
-local function EmitExpandedDropZoneRows(items, entry, words)
-	local zones = entry.zones
-	if not (zones and #zones > 1) then return end
-	local n = #zones
-	local i = 1
-	while i <= n do
-		local chunk = {}
-		local usedChars = 0
-		local count = 0
-		while i <= n and count < EXPANDED_ZONES_MAX_COLS do
-			local z = zones[i]
-			local zLen = ZoneTagPlainLen(z)
-			local sepLen = count > 0 and 5 or 0
-			if count > 0 and (usedChars + sepLen + zLen) > EXPANDED_ROW_CHAR_BUDGET then
-				break
-			end
-			chunk[#chunk + 1] = FormatZoneTag(z, ZoneMatchesWords(z, words))
-			usedChars = usedChars + sepLen + zLen
-			count = count + 1
-			i = i + 1
-		end
-		items[#items + 1] = {
-			kind = "gzones",
-			entryKey = entry.entryKey,
-			entry = entry,
-			text = table.concat(chunk, "  |cff666666-|r  "),
-		}
-	end
 end
 
 -- Zone sub-category rows directly under a Gathering material (`Zones (N)` sub-header + clickable zone rows)
@@ -874,70 +703,6 @@ function ns.BuildGatherTabItems()
 end
 
 ---------------------------------------------------------------------------
--- Tab 6: World Drops Tab Builder (All Rare & World Drops, Searchable)
----------------------------------------------------------------------------
-function ns.BuildWorldDropsTabItems()
-	BuildCatalog()
-	local items = ui.items
-	local flt = state.dropsFilter or "all"
-	local q = state.dropsQuery or ""
-	local words = ParseWords(q)
-
-	local matched = {}
-	for _, e in ipairs(state.dropList) do
-		if (flt == "all" or e.subKind == flt) and (#words == 0 or MatchesAll(e.haystack, words)) then
-			matched[#matched + 1] = e
-		end
-	end
-	if #words > 0 and #matched > 1 then
-		table.sort(matched, function(a, b)
-			local sa, sb = MatchScore(a, q, words), MatchScore(b, q, words)
-			if sa ~= sb then return sa < sb end
-			if a.prio ~= b.prio then return a.prio < b.prio end
-			if a.nameLow ~= b.nameLow then return a.nameLow < b.nameLow end
-			return a.itemID < b.itemID
-		end)
-	end
-	state.dropsMatchCount = #matched
-
-	if #matched == 0 then
-		items[#items + 1] = {
-			kind = "note",
-			title = "No matching rare or world drops",
-			sub = "Try another category filter pill or search by item name, boss/rare mob, or zone name.",
-		}
-		return "drops:" .. flt .. ":" .. q
-	end
-
-	local title = "Known World & Rare Drops"
-	if flt ~= "all" and DROP_META[flt] then
-		title = DROP_META[flt].plural or (DROP_META[flt].label .. "s")
-	end
-	items[#items + 1] = {
-		kind = "head",
-		title = title,
-		right = tostring(#matched),
-	}
-	for _, e in ipairs(matched) do
-		local exp = state.expanded[e.entryKey] == true and #e.zones > 1
-		items[#items + 1] = {
-			kind = "gmat",
-			entry = e,
-			entryKey = e.entryKey,
-			isDrop = true,
-			itemID = e.itemID,
-			sub = BuildZonePreview(e, words),
-			expanded = exp,
-		}
-		if exp then
-			EmitExpandedDropZoneRows(items, e, words)
-		end
-	end
-
-	return "drops:" .. flt .. ":" .. q
-end
-
----------------------------------------------------------------------------
 -- Row Tooltips & Click Actions
 ---------------------------------------------------------------------------
 function ns.ShowGatherDropTooltip(owner, item)
@@ -948,7 +713,8 @@ function ns.ShowGatherDropTooltip(owner, item)
 		GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 		GameTooltip:AddLine(FormatZoneTag(z, true), 1, 1, 1)
 		if item.entry then
-			GameTooltip:AddLine(("Has %s (%s)"):format(item.entry.name or "", item.entry.skillLabel or "Gathering"), 0.72, 0.90, 0.72)
+			local matLbl = ns.FormatGatherMaterialLabel(item.entry, false)
+			GameTooltip:AddLine(("Has %s - %s"):format(matLbl, item.entry.skillLabel or "Gathering"), 0.72, 0.90, 0.72)
 		end
 		local gRec = D and D.gather and D.gather[z.mapID]
 		if gRec then
@@ -971,30 +737,23 @@ function ns.ShowGatherDropTooltip(owner, item)
 	local e = item.entry
 	if not e then return end
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-	if e.kind == "drop" and e.itemID then
-		local link = ns.ItemDisplay and select(5, ns.ItemDisplay(e.itemID)) or nil
-		if link and GameTooltip.SetHyperlink then
-			GameTooltip:SetHyperlink(link)
-		elseif GameTooltip.SetItemByID then
-			GameTooltip:SetItemByID(e.itemID)
+	GameTooltip:AddLine(("|T%s:14:14:0:0:64:64:5:59:5:59|t %s"):format(
+		tostring(e.icon or 134400), ns.FormatGatherMaterialLabel(e, true)), 1, 1, 1)
+	local reqPart = ""
+	if e.reqSkill then
+		local ranks = ns.PlayerGatherSkillRanks and ns.PlayerGatherSkillRanks() or nil
+		local myRank = ranks and ranks[e.subKind] or nil
+		local verb = (e.subKind == "m" or e.subKind == "h") and "Requires" or "Min skill"
+		if type(myRank) == "number" then
+			local hex = (myRank >= e.reqSkill) and "ff6ee676" or "ffff6666"
+			reqPart = ("  -  %s %d |c%s(Yours: %d)|r"):format(verb, e.reqSkill, hex, myRank)
 		else
-			GameTooltip:AddLine(e.name or ("Item #" .. tostring(e.itemID)), 1, 1, 1)
+			reqPart = ("  -  %s %d"):format(verb, e.reqSkill)
 		end
-		GameTooltip:AddLine(" ")
-		local pctTxt = (e.rate10 and e.rate10 > 0 and ns.FormatDropPct) and ns.FormatDropPct(e.rate10) or nil
-		local catLine = ("|c%s%s|r"):format(e.color or "ffd8dde6", e.catLabel or "World Drop")
-		if pctTxt then catLine = catLine .. ("  |cffffd200(%s)|r"):format(pctTxt) end
-		GameTooltip:AddLine(catLine, 1, 1, 1)
-		if e.allSources and #e.allSources > 0 then
-			GameTooltip:AddLine("Source: |cffe8e8e8" .. table.concat(e.allSources, ", ") .. "|r", 1, 0.82, 0.2, true)
-		end
-	else
-		GameTooltip:AddLine(("|T%s:14:14:0:0:64:64:5:59:5:59|t |c%s%s|r"):format(
-			tostring(e.icon or 134400), e.color or "ffe6b36a", e.name or ""), 1, 1, 1)
-		GameTooltip:AddLine(("%s  -  %d %s"):format(
-			e.skillLabel or "Gathering", #e.zones, #e.zones == 1 and "zone" or "zones"), 0.72, 0.78, 0.84)
-		GameTooltip:AddLine(" ")
 	end
+	GameTooltip:AddLine(("%s%s  -  %d %s"):format(
+		e.skillLabel or "Gathering", reqPart, #e.zones, #e.zones == 1 and "zone" or "zones"), 0.72, 0.78, 0.84)
+	GameTooltip:AddLine(" ")
 
 	local zTags = {}
 	for _, z in ipairs(e.zones) do
@@ -1002,33 +761,14 @@ function ns.ShowGatherDropTooltip(owner, item)
 	end
 	GameTooltip:AddLine((#e.zones == 1 and "Zone: " or "Zones: ") .. table.concat(zTags, ", "), 0.92, 0.94, 0.96, true)
 
-	local hints = {}
-	if e.kind == "gather" then
-		if item.isSelectedMaterial then
-			hints[#hints + 1] = item.expanded
-				and "Click: collapse zones  -  Use dropdown above to pick another material"
-				or "Click: expand zones  -  Use dropdown above to pick another material"
-		else
-			hints[#hints + 1] = item.expanded and "Click: hide zones sub-category" or "Click: show zones sub-category"
-		end
-	elseif #e.zones > 1 then
-		hints[#hints + 1] = (item.expanded or item.kind == "gzones") and "Click: collapse zones" or "Click: expand all zones"
-	elseif e.pin then
-		hints[#hints + 1] = "Click: show rare on map"
-	elseif #e.zones == 1 then
-		hints[#hints + 1] = "Click: view zone on map"
-	end
-	if e.kind == "drop" then
-		hints[#hints + 1] = "Shift-click: link item"
-	end
-	if #hints > 0 then
-		GameTooltip:AddLine(" ")
-		GameTooltip:AddLine(table.concat(hints, "  -  "), 0.5, 0.8, 1)
-	end
+	local hint = item.isSelectedMaterial
+		and (item.expanded
+			and "Click: collapse zones  -  Use dropdown above to pick another material"
+			or "Click: expand zones  -  Use dropdown above to pick another material")
+		or (item.expanded and "Click: hide zones sub-category" or "Click: show zones sub-category")
+	GameTooltip:AddLine(" ")
+	GameTooltip:AddLine(hint, 0.5, 0.8, 1)
 	GameTooltip:Show()
-	if e.kind == "drop" and IsModifiedClick and IsModifiedClick("COMPAREITEMS") and GameTooltip_ShowCompareItem then
-		GameTooltip_ShowCompareItem(GameTooltip)
-	end
 end
 
 function ns.ClickGatherDropRow(item)
@@ -1041,39 +781,18 @@ function ns.ClickGatherDropRow(item)
 	end
 	local e = item.entry
 	if not e then return end
-	if e.kind == "drop" and e.itemID and IsModifiedClick and IsModifiedClick("CHATLINK") then
-		local link = ns.ItemDisplay and select(5, ns.ItemDisplay(e.itemID)) or nil
-		local insertLink = (ChatFrameUtil and ChatFrameUtil.InsertLink) or ChatEdit_InsertLink
-		if link and insertLink and insertLink(link) then return end
-	end
 	if ns.Sound then ns.Sound("IG_MAINMENU_OPTION_CHECKBOX_ON") end
-	if e.kind == "gather" then
-		if item.isSelectedMaterial then
-			if ns.db and ns.db.zoneFold then
-				local subKey = "gmat:zones:" .. e.entryKey
-				ns.db.zoneFold[subKey] = ns.db.zoneFold[subKey] ~= true
-				if ns.OnLayerChanged then ns.OnLayerChanged() end
-			end
-			return
+	if item.isSelectedMaterial then
+		if ns.db and ns.db.zoneFold then
+			local subKey = "gmat:zones:" .. e.entryKey
+			ns.db.zoneFold[subKey] = ns.db.zoneFold[subKey] ~= true
+			if ns.OnLayerChanged then ns.OnLayerChanged() end
 		end
-		local nowOpen = ns.ToggleGatherEntryExpanded(e.entryKey, item.expanded)
-		if nowOpen and ns.db and ns.db.zoneFold then
-			ns.db.zoneFold["gmat:zones:" .. e.entryKey] = false
-		end
-		if ns.OnLayerChanged then ns.OnLayerChanged() end
 		return
 	end
-	if item.kind == "gzones" or #e.zones > 1 then
-		ns.ToggleGatherEntryExpanded(e.entryKey, item.expanded or item.kind == "gzones")
-		if ns.OnLayerChanged then ns.OnLayerChanged() end
-		return
+	local nowOpen = ns.ToggleGatherEntryExpanded(e.entryKey, item.expanded)
+	if nowOpen and ns.db and ns.db.zoneFold then
+		ns.db.zoneFold["gmat:zones:" .. e.entryKey] = false
 	end
-	if ns.Calibrate then ns.Calibrate() end
-	if e.pin and ns.ShowPinMap and ns.P and ns.P.zone and ns.P.zone[e.pin] then
-		if ns.CloseDungeonView then ns.CloseDungeonView(true) end
-		ns.ShowPinMap(e.pin, true, false)
-	elseif e.zones and e.zones[1] and e.zones[1].mapID and ns.ShowZoneMap then
-		if ns.CloseDungeonView then ns.CloseDungeonView(true) end
-		ns.ShowZoneMap(e.zones[1].mapID, true)
-	end
+	if ns.OnLayerChanged then ns.OnLayerChanged() end
 end

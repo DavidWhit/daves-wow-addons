@@ -24,6 +24,7 @@ local state = {
 	bannerAppliedW = nil,
 	bannerAppliedH = nil,
 	playerProfs = nil,
+	playerRanks = nil,
 	profMask = nil,
 	gatherIcons = {},
 	mapByName = nil,
@@ -239,9 +240,17 @@ local function GatherIconMarkup(key)
 	return markup
 end
 
+local function RecordGatherRank(ranks, gk, eff)
+	if type(eff) ~= "number" or issecretvalue(eff) or eff < 0 then return end
+	if not ranks[gk] or eff > ranks[gk] then
+		ranks[gk] = eff
+	end
+end
+
 local function PlayerGatherProfessions()
 	if state.playerProfs then return state.playerProfs, state.profMask end
 	local profs = { m = false, h = false, s = false, f = false }
+	local ranks = {}
 	if GetProfessions and GetProfessionInfo then
 		local p1, p2, arch, fish, cook, firstAid = GetProfessions()
 		if fish and not issecretvalue(fish) then profs.f = true end
@@ -249,10 +258,14 @@ local function PlayerGatherProfessions()
 		for i = 1, 6 do
 			local idx = slots[i]
 			if idx and not issecretvalue(idx) then
-				local _, _, _, _, _, _, skillLine = GetProfessionInfo(idx)
-				if type(skillLine) == "number" and not issecretvalue(skillLine) then
-					local gk = SKILL_TO_GATHER[skillLine]
-					if gk then profs[gk] = true end
+				local _, _, rank, _, _, _, skillLine, rankMod = GetProfessionInfo(idx)
+				local gk = (type(skillLine) == "number" and not issecretvalue(skillLine)) and SKILL_TO_GATHER[skillLine] or (i == 4 and "f" or nil)
+				if gk then
+					profs[gk] = true
+					if type(rank) == "number" and not issecretvalue(rank) then
+						local modVal = (type(rankMod) == "number" and not issecretvalue(rankMod)) and rankMod or 0
+						RecordGatherRank(ranks, gk, rank + modVal)
+					end
 				end
 			end
 		end
@@ -260,12 +273,16 @@ local function PlayerGatherProfessions()
 	if C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID then
 		for i = 1, #GATHER_KEYS do
 			local k = GATHER_KEYS[i]
-			if not profs[k] then
-				local ok, sInfo = pcall(C_SkillInfo.GetSkillLineInfoByID, GATHER_SPEC[k].skillID)
-				if ok and type(sInfo) == "table" and not issecretvalue(sInfo) then
-					local mr = sInfo.maxRank
-					if type(mr) == "number" and not issecretvalue(mr) and mr > 0 then
-						profs[k] = true
+			local ok, sInfo = pcall(C_SkillInfo.GetSkillLineInfoByID, GATHER_SPEC[k].skillID)
+			if ok and type(sInfo) == "table" and not issecretvalue(sInfo) then
+				local mr = sInfo.maxRank
+				if type(mr) == "number" and not issecretvalue(mr) and mr > 0 then
+					profs[k] = true
+					local r = sInfo.rank
+					if type(r) == "number" and not issecretvalue(r) then
+						local tp = (type(sInfo.tempPoints) == "number" and not issecretvalue(sInfo.tempPoints)) and sInfo.tempPoints or 0
+						local mv = (type(sInfo.modifier) == "number" and not issecretvalue(sInfo.modifier)) and sInfo.modifier or 0
+						RecordGatherRank(ranks, k, r + tp + mv)
 					end
 				end
 			end
@@ -276,8 +293,16 @@ local function PlayerGatherProfessions()
 		local k = GATHER_KEYS[i]
 		if profs[k] then mask = mask + GATHER_SPEC[k].bit end
 	end
-	state.playerProfs, state.profMask = profs, mask
+	state.playerProfs, state.playerRanks, state.profMask = profs, ranks, mask
 	return profs, mask
+end
+ns.PlayerGatherProfessions = PlayerGatherProfessions
+
+function ns.PlayerGatherSkillRanks()
+	if not state.playerRanks then
+		PlayerGatherProfessions()
+	end
+	return state.playerRanks
 end
 
 function ns.InvalidateMapBanner()
@@ -294,8 +319,14 @@ end
 
 function ns.RefreshBannerProfessions()
 	state.playerProfs = nil
+	state.playerRanks = nil
 	state.profMask = nil
 	ns.InvalidateMapBanner()
+	if ns.RefreshFarmClusters then
+		ns.RefreshFarmClusters()
+	elseif ns.db and ns.db.panelTab == "gather" and WorldMapFrame and WorldMapFrame:IsShown() and ns.OnLayerChanged then
+		ns.OnLayerChanged()
+	end
 end
 
 local function FormatGatherHeader(key)

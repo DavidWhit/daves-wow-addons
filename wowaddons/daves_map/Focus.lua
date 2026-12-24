@@ -573,7 +573,7 @@ function ns.RefreshRefLayerSet(zMap)
 	wipe(state.refPinState)
 	state.refCount = 0
 	local D, db = ns.DATA, ns.db
-	if db and (db.panelTab == "tracker" or db.panelTab == "layers" or db.panelTab == "gather" or db.panelTab == "drops" or db.panelTab == "items") then
+	if db and (db.panelTab == "tracker" or db.panelTab == "layers" or db.panelTab == "gather" or db.panelTab == "items") then
 		if state.refMode ~= nil or state.refPinnedMap ~= nil or state.sidebarDestZone ~= nil then
 			state.refMode = nil
 			state.refPinnedMap = nil

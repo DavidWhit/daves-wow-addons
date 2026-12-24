@@ -13,6 +13,7 @@ local DEFAULTS = {
 	autoLoadOnSpecChange = true,
 	announceSpecLoad = true,
 	windowPos = nil,
+	bar1Pages = {},
 	specs = {},
 }
 
@@ -95,6 +96,9 @@ local function InitSavedVariables()
 			daves_stancebarsCharDB[k] = ns.DeepCopy(v)
 		end
 	end
+	if type(daves_stancebarsCharDB.bar1Pages) ~= "table" then
+		daves_stancebarsCharDB.bar1Pages = {}
+	end
 	if type(daves_stancebarsCharDB.specs) ~= "table" then
 		daves_stancebarsCharDB.specs = {}
 	end
@@ -125,20 +129,30 @@ local function PrintStatus()
 	local profileSpec = ns.GetEffectiveSpecIndex()
 	local formId = ns.GetActiveStance()
 	local stanceName = ns.GetStanceName(formId)
-	local enabledCount = 0
+	local swapCount = 0
+	local bar1Backup = false
 	local profile = ns.GetSpecProfile(profileSpec)
 	if profile and profile.bars then
-		for _, cfg in pairs(profile.bars) do
-			if cfg and cfg.enabled then enabledCount = enabledCount + 1 end
+		for i = 1, #ns.BARS do
+			local bar = ns.BARS[i]
+			local cfg = profile.bars[bar.index]
+			if cfg and cfg.enabled then
+				if bar.isNativeMainBar then
+					bar1Backup = true
+				else
+					swapCount = swapCount + 1
+				end
+			end
 		end
 	end
 	local modeStr = ns.db.enabled and "Enabled" or "Disabled"
-	ns.Print(("%s | Spec %d (%s) | Active stance: %s | Swapping %d bar(s)"):format(
+	ns.Print(("%s | Spec %d (%s) | Active stance: %s | Swapping %d bar(s) | Bar 1 backup: %s"):format(
 		modeStr,
 		specIdx,
 		ns.db.perSpec and "per-spec" or "shared",
 		stanceName,
-		enabledCount
+		swapCount,
+		bar1Backup and "ON" or "OFF"
 	))
 end
 
@@ -158,8 +172,24 @@ SlashCmdList["DAVES_STANCEBARS"] = function(msg)
 			if count > 0 then
 				ns.Print(("Saved %d bar layout(s) for your current stance."):format(count))
 			else
-				ns.Print("No stance-swapped bars enabled yet. Open /stancebars to pick bars.")
+				ns.Print("No bars enabled for saving yet. Open /stancebars to enable Bar 1 backup or stance bars.")
 			end
+			if ns.RefreshConfigUI then ns.RefreshConfigUI() end
+		end
+	elseif cmd == "saveall" then
+		if ns.SaveAllActiveSpecLayouts then
+			local savedLayouts, barCount, skippedStances = ns.SaveAllActiveSpecLayouts()
+			if savedLayouts > 0 then
+				ns.Print(("Saved %d stance layout(s) across %d bar(s) for %s%s."):format(
+					savedLayouts,
+					barCount,
+					ns.GetSpecLabel(ns.GetEffectiveSpecIndex()),
+					skippedStances > 0 and (" (" .. skippedStances .. " stance(s) skipped - shift into them to save)") or ""
+				))
+			else
+				ns.Print("No readable bar layouts to save. Open /stancebars to enable Bar 1 backup or stance bars.")
+			end
+			if ns.RefreshConfigUI then ns.RefreshConfigUI() end
 		end
 	elseif cmd == "load" then
 		if InCombatLockdown() then
@@ -176,11 +206,12 @@ SlashCmdList["DAVES_STANCEBARS"] = function(msg)
 			else
 				ns.Print("No saved layouts found for enabled bars in this spec.")
 			end
+			if ns.RefreshConfigUI then ns.RefreshConfigUI() end
 		end
 	elseif cmd == "version" then
 		ns.Print("v" .. ns.VERSION)
 	else
-		ns.Print("Commands: /stancebars (or /dsb) [status | save | load | options | version]")
+		ns.Print("Commands: /stancebars (or /dsb) [status | save | saveall | load | options | version]")
 	end
 end
 

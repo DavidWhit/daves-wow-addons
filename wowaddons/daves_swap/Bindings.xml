@@ -1,0 +1,8 @@
+<Bindings>
+	<Binding name="DAVESSWAP_SWAP" category="Dave's Swap">
+		daves_swap_SwapKey()
+	</Binding>
+	<Binding name="DAVESSWAP_PANEL" category="Dave's Swap">
+		daves_swap_TogglePanel()
+	</Binding>
+</Bindings>

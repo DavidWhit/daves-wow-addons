@@ -85,6 +85,10 @@ function mod.Migrate(db)
 	if not db.gapFillsDefaultOn then
 		db.gapFills, db.gapFillsDefaultOn = true, true
 	end
+	-- (daves_map: clean up retired 3D dungeon diorama settings if present)
+	db.dungeon3DMode = nil
+	db.dungeon3DAllFloors = nil
+	db.dungeon3DCutDefaultOn = nil
 end
 
 local ICONS_FROM = { 0, 20, 0.5 }   -- iconsFrom's least (0: Auto), most, step (zoom: times the whole-world view)

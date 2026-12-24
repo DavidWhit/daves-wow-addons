@@ -713,39 +713,9 @@ local function RenderRow(row, item, yTop)
 		local skillPart = (item.showSkill and e and e.catLabel) and (("|c%s%s|r |cff666666-|r "):format(e.color or "ffe6b36a", e.catLabel)) or ""
 		row.count:SetText(("%s|cffb8bec8%d %s|r  %s"):format(skillPart, nz, nz == 1 and "zone" or "zones", tag))
 		PlaceRowLabels(row, ROW_PAD + 24, false)
-		row.label:SetText(e and ("|c%s%s|r"):format(e.color or "ffe6b36a", e.name or "") or "")
-		return
-	end
-
-	if item.kind == "gmat" then
-		local e = item.entry
-		if item.expanded then
-			row.selBg:SetColorTexture(0.95, 0.78, 0.25, 0.09)
-			row.selBg:Show()
-			row.selBar:SetColorTexture(0.86, 0.68, 0.25, 0.72)
-			row.selBar:Show()
-		end
-		row.icon:SetSize(18, 18)
-		row.icon:SetPoint("LEFT", ROW_PAD + 2, 0)
-		row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-		local titleTxt, rightTxt
-		if item.isDrop and e and e.itemID then
-			local name, hex, icon = ns.ItemDisplay(e.itemID)
-			row.icon:SetTexture(icon or 134400)
-			titleTxt = ("|c%s%s|r"):format(hex or e.color or "ffe8d8a8", name or e.name or ("Item #" .. tostring(e.itemID)))
-			local pctTxt = (e.rate10 and e.rate10 > 0 and ns.FormatDropPct) and ns.FormatDropPct(e.rate10) or nil
-			rightTxt = ("|c%s%s|r%s"):format(e.color or "ffd8dde6", e.catLabel or "World Drop", pctTxt and (" |cffffd200" .. pctTxt .. "|r") or "")
-		elseif e then
-			row.icon:SetTexture(e.icon or 134400)
-			titleTxt = ("|c%s%s|r"):format(e.color or "ffe6b36a", e.name or "")
-			local nz = e.zones and #e.zones or 0
-			rightTxt = ("|c%s%s|r |cff888888(%d %s)|r"):format(e.color or "ffe6b36a", e.catLabel or "", nz, nz == 1 and "zone" or "zones")
-		end
-		row.icon:Show()
-		row.count:SetText(rightTxt or "")
-		PlaceRowLabels(row, ROW_PAD + 26, true)
-		row.label:SetText(titleTxt or "")
-		row.sub:SetText(item.sub or "")
+		local matLabel = (e and ns.FormatGatherMaterialLabel) and ns.FormatGatherMaterialLabel(e, true)
+			or (e and ("|c%s%s|r"):format(e.color or "ffe6b36a", e.name or "") or "")
+		row.label:SetText(matLabel)
 		return
 	end
 
@@ -774,20 +744,6 @@ local function RenderRow(row, item, yTop)
 		row.count:SetText(item.rangeTag or "")
 		PlaceRowLabels(row, BOSS_TBL_LEFT + 10, false)
 		row.label:SetText(zName)
-		return
-	end
-
-	if item.kind == "gzones" then
-		row.rewardBg:ClearAllPoints()
-		row.rewardBg:SetPoint("TOPLEFT", BOSS_TBL_LEFT, 0)
-		row.rewardBg:SetPoint("BOTTOMRIGHT", -2, 0)
-		row.rewardBg:SetColorTexture(0.09, 0.08, 0.06, 0.38)
-		row.rewardBg:Show()
-		row.bossDropRail:SetColorTexture(0.76, 0.58, 0.24, 0.36)
-		row.bossDropRail:Show()
-		row.count:SetText("")
-		PlaceRowLabels(row, BOSS_TBL_LEFT + 8, false)
-		row.label:SetText(item.text or "")
 		return
 	end
 
@@ -1465,6 +1421,16 @@ local function ApplySettingToggle(skey)
 		if ns.RefreshStyleDialog then ns.RefreshStyleDialog() end
 		if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
 		ns.OnLayerChanged()
+	elseif skey == "farmClusters" then
+		if ns.ToggleFarmClusters then
+			ns.ToggleFarmClusters()
+		else
+			db.farmClusters = db.farmClusters ~= true
+			Sound(db.farmClusters and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+			if ns.NotifySetting then ns.NotifySetting("farmClusters") end
+			if ns.RefreshStyleDialog then ns.RefreshStyleDialog() end
+			if ns.Refresh then ns.Refresh() end
+		end
 	elseif skey == "nodeShimmer" then
 		local nextOn = not (db.nodeShimmer == true)
 		Sound(nextOn and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
@@ -1791,7 +1757,7 @@ local function OnRowClick(row, button)
 		end
 		OpenBossOnMap(row, item, item.bossName)
 		return
-	elseif item.kind == "gmat" or item.kind == "gmat_compact" or item.kind == "gzones" or item.kind == "gzone_item" then
+	elseif item.kind == "gmat_compact" or item.kind == "gzone_item" then
 		if ns.ClickGatherDropRow then ns.ClickGatherDropRow(item) end
 		return
 	elseif item.kind == "ditem" then
@@ -2331,7 +2297,7 @@ MakeRow = function(r)
 			GameTooltip:Show()
 		elseif item.kind == "reward" then
 			ShowRewardItemTooltip(self, item)
-		elseif item.kind == "gmat" or item.kind == "gmat_compact" or item.kind == "gzones" or item.kind == "gzone_item" then
+		elseif item.kind == "gmat_compact" or item.kind == "gzone_item" then
 			if ns.ShowGatherDropTooltip then ns.ShowGatherDropTooltip(self, item) end
 		elseif item.kind == "ditem" then
 			if ns.ShowDungeonItemTooltip then ns.ShowDungeonItemTooltip(self, item) end

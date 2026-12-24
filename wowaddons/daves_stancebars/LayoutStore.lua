@@ -21,6 +21,14 @@ function ns.GetSpecProfile(specIdx)
 	if type(profile.bars) ~= "table" then
 		profile.bars = {}
 	end
+	-- Action Bar 1 backup defaults ON (non-destructive: restores only stances you explicitly save).
+	if profile.bars[1] == nil then
+		profile.bars[1] = {
+			enabled = true,
+			pages = {},
+			layouts = {},
+		}
+	end
 	return profile
 end
 
@@ -28,8 +36,9 @@ function ns.EnsureBarConfig(specIdx, barIndex)
 	local profile = ns.GetSpecProfile(specIdx)
 	local cfg = profile.bars[barIndex]
 	if type(cfg) ~= "table" then
+		local bar = ns.GetBarByIndex(barIndex)
 		cfg = {
-			enabled = false,
+			enabled = (bar and bar.isNativeMainBar) and true or false,
 			pages = {},
 			layouts = {},
 		}
@@ -40,9 +49,31 @@ function ns.EnsureBarConfig(specIdx, barIndex)
 	return cfg
 end
 
+-- Persist Blizzard's live native Action Bar 1 page for the current stance into per-character DB.
+-- Returns true only when the stored mapping changed.
+function ns.RecordCurrentBar1NativePage()
+	if not ns.db then return false end
+	local formId = ns.GetActiveStance()
+	if not formId or formId == 0 then return false end
+	local spellID = ns.GetStanceSpellID(formId)
+	if not spellID then return false end
+	local page = ns.GetCurrentBar1NativePage()
+	if not page then return false end
+	local key = "spell:" .. tostring(spellID)
+	if type(ns.db.bar1Pages) ~= "table" then
+		ns.db.bar1Pages = {}
+	end
+	if ns.db.bar1Pages[key] == page then return false end
+	ns.db.bar1Pages[key] = page
+	return true
+end
+
 function ns.GetAssignedPage(specIdx, barIndex, stanceId)
 	local bar = ns.GetBarByIndex(barIndex)
 	if not bar then return nil end
+	if bar.isNativeMainBar then
+		return ns.GetBar1NativePage(stanceId)
+	end
 	local profile = ns.GetSpecProfile(specIdx)
 	local cfg = profile.bars[barIndex]
 	if cfg and cfg.pages and cfg.pages[stanceId] ~= nil then
@@ -56,6 +87,9 @@ end
 function ns.ResolveTargetPage(specIdx, barIndex, stanceId)
 	local bar = ns.GetBarByIndex(barIndex)
 	if not bar then return nil end
+	if bar.isNativeMainBar then
+		return ns.GetBar1NativePage(stanceId)
+	end
 	local assigned = ns.GetAssignedPage(specIdx, barIndex, stanceId)
 	if type(assigned) == "number" then
 		return assigned
@@ -64,7 +98,7 @@ function ns.ResolveTargetPage(specIdx, barIndex, stanceId)
 end
 
 -- Returns nil when live slot operations are safe for (specIdx, barIndex, stanceId),
--- or a reason string ("inactive_spec" | "ooc_occupied" | "ooc_inactive") when read-only.
+-- or a reason string ("inactive_spec" | "bar1_unknown_page" | "ooc_occupied" | "ooc_inactive") when read-only.
 function ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
 	local isActiveSpec = (specIdx == ns.GetEffectiveSpecIndex())
 	if not isActiveSpec then
@@ -72,6 +106,13 @@ function ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
 	end
 	local bar = ns.GetBarByIndex(barIndex)
 	if not bar then return "no_bar" end
+
+	if bar.isNativeMainBar then
+		if ns.GetBar1NativePage(stanceId) == nil then
+			return "bar1_unknown_page"
+		end
+		return nil
+	end
 
 	local assigned = ns.GetAssignedPage(specIdx, barIndex, stanceId)
 	local activeForm = ns.GetActiveStance()
@@ -88,8 +129,12 @@ function ns.GetStanceEditBlockReason(specIdx, barIndex, stanceId)
 end
 
 function ns.SetBarSwapEnabled(specIdx, barIndex, enabled)
+	local bar = ns.GetBarByIndex(barIndex)
 	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
 	cfg.enabled = enabled and true or false
+	if bar and bar.isNativeMainBar then
+		return
+	end
 	if cfg.enabled and not next(cfg.pages) then
 		ns.AutoAssignBarPages(specIdx, barIndex)
 	end
@@ -102,12 +147,13 @@ function ns.SetBarSwapEnabled(specIdx, barIndex, enabled)
 end
 
 function ns.SetStancePageAssignment(specIdx, barIndex, stanceId, pageValue)
+	local bar = ns.GetBarByIndex(barIndex)
+	if bar and bar.isNativeMainBar then return end
 	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
 	local prev = cfg.pages[stanceId]
 	cfg.pages[stanceId] = pageValue
 	if prev == "ooc" and pageValue ~= "ooc" and specIdx == ns.GetEffectiveSpecIndex() and ns.SetBarOocOccupied then
 		if ns.GetBarOocOccupiedForm and ns.GetBarOocOccupiedForm(barIndex) == stanceId then
-			local bar = ns.GetBarByIndex(barIndex)
 			if bar and pageValue == bar.defaultPage then
 				ns.SetBarOocOccupied(barIndex, nil)
 			elseif bar then
@@ -141,16 +187,16 @@ local AUTO_CANDIDATE_ORDER = { 13, 14, 15, 2, 4, 3, 5, 6 }
 
 function ns.AutoAssignBarPages(specIdx, barIndex)
 	local bar = ns.GetBarByIndex(barIndex)
-	if not bar then return 0, 0 end
+	if not bar or bar.isNativeMainBar then return 0, 0 end
 	local stances = ns.GetCharacterStances()
 	local profile = ns.GetSpecProfile(specIdx)
 	local cfg = ns.EnsureBarConfig(specIdx, barIndex)
 
-	-- Collect pages already claimed by OTHER enabled bars in this spec, or visible Blizzard bars.
+	-- Collect pages already claimed by OTHER enabled MultiBars in this spec, or visible Blizzard bars.
 	local reserved = {}
 	for i = 1, #ns.BARS do
 		local otherBar = ns.BARS[i]
-		if otherBar.index ~= barIndex then
+		if not otherBar.isNativeMainBar and otherBar.index ~= barIndex then
 			local oCfg = profile.bars[otherBar.index]
 			if oCfg and oCfg.enabled then
 				-- Always protect another enabled bar's native Stance 1 page even before its pages are populated.
@@ -212,12 +258,14 @@ function ns.AutoAssignAllEnabledBars(specIdx)
 	local totalCombat, totalOoc, barCount = 0, 0, 0
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
-		local cfg = profile.bars[bar.index]
-		if cfg and cfg.enabled then
-			barCount = barCount + 1
-			local c, o = ns.AutoAssignBarPages(specIdx, bar.index)
-			totalCombat = totalCombat + c
-			totalOoc = totalOoc + o
+		if not bar.isNativeMainBar then
+			local cfg = profile.bars[bar.index]
+			if cfg and cfg.enabled then
+				barCount = barCount + 1
+				local c, o = ns.AutoAssignBarPages(specIdx, bar.index)
+				totalCombat = totalCombat + c
+				totalOoc = totalOoc + o
+			end
 		end
 	end
 	return barCount, totalCombat, totalOoc
@@ -547,50 +595,117 @@ function ns.SaveAllCurrentBarsForActive()
 	return ns.SaveAllCurrentBars(ns.GetEffectiveSpecIndex(), ns.GetActiveStance())
 end
 
+-- Snapshot every readable stance across Action Bar 1 (if enabled) and all enabled Bars 2-8.
+function ns.SaveAllSpecLayouts(specIdx)
+	if specIdx ~= ns.GetEffectiveSpecIndex() then return 0, 0, 0 end
+	local profile = ns.GetSpecProfile(specIdx)
+	local stances = ns.GetCharacterStances()
+	local savedLayouts, barCount, skippedStances = 0, 0, 0
+	for i = 1, #ns.BARS do
+		local bar = ns.BARS[i]
+		local cfg = profile.bars[bar.index]
+		if cfg and cfg.enabled then
+			local savedForBar = false
+			for j = 1, #stances do
+				local snap = ns.SaveBarStanceLayout(specIdx, bar.index, stances[j].id)
+				if snap then
+					savedLayouts = savedLayouts + 1
+					savedForBar = true
+				else
+					skippedStances = skippedStances + 1
+				end
+			end
+			if savedForBar then
+				barCount = barCount + 1
+			end
+		end
+	end
+	return savedLayouts, barCount, skippedStances
+end
+
+function ns.SaveAllActiveSpecLayouts()
+	return ns.SaveAllSpecLayouts(ns.GetEffectiveSpecIndex())
+end
+
+local function ApplyBarNumericStance(specIdx, barIndex, stanceId, layout, writtenPages, lookupCtx)
+	if not layout then return false, 0 end
+	local assigned = ns.GetAssignedPage(specIdx, barIndex, stanceId)
+	if type(assigned) == "number" and not writtenPages[assigned] then
+		local ok, _, skipped = ns.ApplyLayoutToPage(assigned, layout, lookupCtx)
+		if ok then
+			writtenPages[assigned] = true
+			return true, skipped or 0
+		end
+	end
+	return false, 0
+end
+
 function ns.ApplyAllSpecLayouts(specIdx)
 	if InCombatLockdown() then return 0, 0, "in_combat" end
 	if GetCursorInfo() then return 0, 0, "cursor_busy" end
 	local profile = ns.GetSpecProfile(specIdx)
+	local stances = ns.GetCharacterStances()
 	local activeForm = ns.GetActiveStance()
 	local applied, totalSkipped = 0, 0
 	local writtenPages = {}
 	local lookupCtx = {}
 
-	-- Pass 1: Restore all combat-backed numeric pages deterministically first.
+	-- Pass 1: Restore Action Bar 1 (native pages) and all combat-backed MultiBar pages deterministically.
+	-- Prioritize activeForm first so if multiple stances share one native page (e.g. Page 1), activeForm wins.
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
 		local cfg = profile.bars[bar.index]
 		if cfg and cfg.enabled and cfg.layouts then
-			for stanceId, layout in pairs(cfg.layouts) do
-				local assigned = ns.GetAssignedPage(specIdx, bar.index, stanceId)
-				if type(assigned) == "number" and not writtenPages[assigned] then
-					local ok, _, skipped = ns.ApplyLayoutToPage(assigned, layout, lookupCtx)
+			local seen = {}
+			if cfg.layouts[activeForm] then
+				seen[activeForm] = true
+				local ok, skipped = ApplyBarNumericStance(specIdx, bar.index, activeForm, cfg.layouts[activeForm], writtenPages, lookupCtx)
+				if ok then
+					applied = applied + 1
+					totalSkipped = totalSkipped + skipped
+				end
+			end
+			for j = 1, #stances do
+				local stId = stances[j].id
+				if not seen[stId] and cfg.layouts[stId] then
+					seen[stId] = true
+					local ok, skipped = ApplyBarNumericStance(specIdx, bar.index, stId, cfg.layouts[stId], writtenPages, lookupCtx)
 					if ok then
-						writtenPages[assigned] = true
 						applied = applied + 1
-						totalSkipped = totalSkipped + (skipped or 0)
+						totalSkipped = totalSkipped + skipped
+					end
+				end
+			end
+			for stId, layout in pairs(cfg.layouts) do
+				if not seen[stId] then
+					local ok, skipped = ApplyBarNumericStance(specIdx, bar.index, stId, layout, writtenPages, lookupCtx)
+					if ok then
+						applied = applied + 1
+						totalSkipped = totalSkipped + skipped
 					end
 				end
 			end
 		end
 	end
 
-	-- Pass 2: Active "ooc" overflow stance supersedes bar.defaultPage deterministically.
+	-- Pass 2: Active "ooc" overflow stance supersedes bar.defaultPage deterministically (MultiBars 2-8 only).
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
-		local cfg = profile.bars[bar.index]
-		if cfg and cfg.enabled and cfg.layouts then
-			local assigned = ns.GetAssignedPage(specIdx, bar.index, activeForm)
-			local layout = cfg.layouts[activeForm]
-			if assigned == "ooc" and layout then
-				local ok, _, skipped = ns.ApplyLayoutToPage(bar.defaultPage, layout, lookupCtx)
-				if ok then
-					if ns.SetBarOocOccupied then ns.SetBarOocOccupied(bar.index, activeForm) end
-					applied = applied + 1
-					totalSkipped = totalSkipped + (skipped or 0)
+		if not bar.isNativeMainBar then
+			local cfg = profile.bars[bar.index]
+			if cfg and cfg.enabled and cfg.layouts then
+				local assigned = ns.GetAssignedPage(specIdx, bar.index, activeForm)
+				local layout = cfg.layouts[activeForm]
+				if assigned == "ooc" and layout then
+					local ok, _, skipped = ns.ApplyLayoutToPage(bar.defaultPage, layout, lookupCtx)
+					if ok then
+						if ns.SetBarOocOccupied then ns.SetBarOocOccupied(bar.index, activeForm) end
+						applied = applied + 1
+						totalSkipped = totalSkipped + (skipped or 0)
+					end
+				elseif ns.SetBarOocOccupied then
+					ns.SetBarOocOccupied(bar.index, nil)
 				end
-			elseif ns.SetBarOocOccupied then
-				ns.SetBarOocOccupied(bar.index, nil)
 			end
 		end
 	end

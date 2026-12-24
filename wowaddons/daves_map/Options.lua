@@ -26,6 +26,7 @@ function ns.RestoreDefaultSettings()
 	db.mapBannerGather = true
 	db.mapBannerMyProfOnly = false
 	db.mapBannerMinimized = false
+	db.farmClusters = true
 	if ns.SetNodeShimmer then ns.SetNodeShimmer(false) else db.nodeShimmer = false end
 	db.hideCompleted = false
 	db.trackMyZone = true
@@ -75,7 +76,7 @@ function ns.RestoreDefaultSettings()
 	if ns.Refresh then ns.Refresh() end
 	for _, k in ipairs({
 		"enabled", "trackMyZone", "hideCompleted", "focusQuest", "groupQuestCount",
-		"trackerTrackedOnly", "minimalQuestInfo", "mapBanner", "mapBannerGather", "mapBannerMyProfOnly", "nodeShimmer",
+		"trackerTrackedOnly", "minimalQuestInfo", "mapBanner", "mapBannerGather", "mapBannerMyProfOnly", "farmClusters", "nodeShimmer",
 		"pinScale", "panelScale", "background", "backgroundStyle",
 		"seamless", "dungeonMaps", "autoSwitch", "openZoomed", "gapFills", "unexplored",
 	}) do
@@ -217,11 +218,20 @@ function ns:InitOptions()
 
 	local mapBannerMyProfOnly = Settings.RegisterAddOnSetting(category, ADDON .. "_mapBannerMyProfOnly", "mapBannerMyProfOnly", ns.db,
 		Settings.VarType.Boolean, "Filter map materials to my professions", false)
-	Settings.CreateCheckbox(category, mapBannerMyProfOnly, "When showing gathering materials in the bottom map banner, display only the gathering professions learned by this character.")
+	Settings.CreateCheckbox(category, mapBannerMyProfOnly, "Filter gathering materials in the bottom map banner and painted farming node clusters (outside the Gathering tab) to only the gathering professions learned by this character.")
 	mapBannerMyProfOnly:SetValueChangedCallback(function()
 		if syncingSettings then return end
 		if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
 		ns.RefreshOptions()
+	end)
+
+	local farmClusters = Settings.RegisterAddOnSetting(category, ADDON .. "_farmClusters", "farmClusters", ns.db,
+		Settings.VarType.Boolean, "Show farming node clusters", true)
+	Settings.CreateCheckbox(category, farmClusters, "Paint known high-density Mining, Herbalism, and Fishing node clusters directly on the world map (/dmap clusters). Hover a painted region for materials; Shift/Ctrl-click to set a waypoint.")
+	farmClusters:SetValueChangedCallback(function()
+		if syncingSettings then return end
+		ns.RefreshOptions()
+		if ns.Refresh then ns.Refresh() end
 	end)
 
 	local nodeShimmer = Settings.RegisterAddOnSetting(category, ADDON .. "_nodeShimmer", "nodeShimmer", ns.db,
@@ -400,7 +410,7 @@ end
 -- Map Settings & Style Dialog (two-column HUD Edit Mode dialog: Look + Map Tracking)
 ---------------------------------------------------------------------------
 do
-	local STYLE_W, STYLE_H = 540, 456
+	local STYLE_W, STYLE_H = 540, 482
 	local PAD_X, COL_W, COL_GAP = 22, 236, 24
 	local COL2_X = PAD_X + COL_W + COL_GAP
 	local opt, controls
@@ -772,7 +782,20 @@ do
 				if ns.RefreshBannerProfessions then ns.RefreshBannerProfessions() end
 				if ns.OnLayerChanged then ns.OnLayerChanged() end
 			end,
-			"Filter the bottom map banner's gathering materials to only the gathering professions learned by this character.")
+			"Filter the bottom map banner's gathering materials and painted farming node clusters (outside the Gathering tab) to only the gathering professions learned by this character.")
+		StyleCheckbox(opt, PAD_X, -372, COL_W, "Show farming node clusters",
+			function() return db.farmClusters == true end,
+			function(v)
+				if ns.SetFarmClusters then
+					ns.SetFarmClusters(v)
+				else
+					db.farmClusters = v
+					ns.Sound(v and "IG_MAINMENU_OPTION_CHECKBOX_ON" or "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+					if ns.NotifySetting then ns.NotifySetting("farmClusters") end
+					if ns.Refresh then ns.Refresh() end
+				end
+			end,
+			"Paint known high-density Mining (gold), Herbalism (green), and Fishing (blue) node clusters directly on the world map (/dmap clusters). Hover for materials; Shift/Ctrl-click to set a waypoint.")
 
 		Header(opt, "Map Tracking & Filters", COL2_X, -48, COL_W)
 		local ty = -70

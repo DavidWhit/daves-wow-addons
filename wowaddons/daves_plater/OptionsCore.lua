@@ -1,5 +1,5 @@
 -- daves_plater / OptionsCore.lua
--- Compact, consistent-size (680x560) Dave Plater configuration window built on the same
+-- Compact, consistent-size (680x560) Dave's Plater configuration window built on the same
 -- HUD chrome patterns as daves_sack & daves_map: plain top-level frame with child
 -- DialogBorderTranslucentTemplate (never full-screened), 5 Market.lua-style top tabs +
 -- sub-tab pill bar, compact live nameplate preview strip, scrollable 2-column content,
@@ -1259,7 +1259,7 @@ local function CreateOptionsWindow()
 	-- Centered title + shield icon (exact daves_sack/Market.lua header)
 	local title = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightLarge")
 	title:SetPoint("TOP", f, "TOP", 10, -14)
-	title:SetText("Dave Plater")
+	title:SetText("Dave's Plater")
 
 	local titleIcon = f:CreateTexture(nil, "ARTWORK")
 	titleIcon:SetSize(18, 18)
@@ -1419,7 +1419,7 @@ function ns.InitOptions()
 			"Full Plater Configuration",
 			"Open /dplater",
 			function() ns.ToggleOptionsWindow() end,
-			"Open the Dave Plater configuration window with top tabs, live nameplate preview, Enemy/Friendly layouts, Auras, Cast Bar, Custom NPC/Spell Colors, Fonts, Profiles, and CVars.",
+			"Open the Dave's Plater configuration window with top tabs, live nameplate preview, Enemy/Friendly layouts, Auras, Cast Bar, Custom NPC/Spell Colors, Fonts, Profiles, and CVars.",
 			false
 		))
 	end
@@ -1441,7 +1441,7 @@ function ns.InitOptions()
 		end)
 	end
 
-	AddBool("enabled", "Enable Dave Plater", "Replace Blizzard nameplates with Dave Plater.", function() ns.RefreshAllPlates() end)
+	AddBool("enabled", "Enable Dave's Plater", "Replace Blizzard nameplates with Dave's Plater.", function() ns.RefreshAllPlates() end)
 	AddBool("threatEnabled", "Threat coloring in combat", "Color enemy nameplates by tank or DPS threat status.")
 	AddBool("castEnabled", "Show nameplate cast bar", "Display attached spell cast bar with interruptible shield.")
 	AddBool("aurasEnabled", "Show nameplate auras", "Display CC, stealable/important buffs, and your debuffs above nameplates.")

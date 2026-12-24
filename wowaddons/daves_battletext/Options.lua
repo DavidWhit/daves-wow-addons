@@ -1,5 +1,5 @@
 -- daves_battletext / Options.lua
--- Compact, consistent-size (640x540) Dave Battle Text configuration window matching
+-- Compact, consistent-size (640x540) Dave's Battle Text configuration window matching
 -- daves_sack & daves_map HUD chrome: plain top-level frame with child DialogBorderTranslucentTemplate
 -- (never full-screened), Market.lua-style 5-tab top bar, WowStyle1DropdownTemplate dropdowns,
 -- 2-column live typeface font browser, and synced Esc > Options > AddOns page.
@@ -566,7 +566,7 @@ end
 local function BuildGeneralTab(p)
 	local db = ns.db
 	local yL = AddSectionHeader(p, "Core Battle Text Display", C1, -6, CW)
-	yL = AddCheckbox(p, "Enable Dave Battle Text", C1, yL,
+	yL = AddCheckbox(p, "Enable Dave's Battle Text", C1, yL,
 		function() return db.enabled end,
 		function(v) db.enabled = v; ns.SyncBlizzFCT(true) end, "enabled", CW)
 	yL = AddCheckbox(p, "Abbreviate large numbers (12.4k)", C1, yL,
@@ -962,7 +962,7 @@ local function CreateOptionsWindow()
 	-- Centered title + icon (matching daves_sack/Market.lua & daves_plater)
 	local title = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightLarge")
 	title:SetPoint("TOP", f, "TOP", 10, -14)
-	title:SetText("Dave Battle Text")
+	title:SetText("Dave's Battle Text")
 
 	local titleIcon = f:CreateTexture(nil, "ARTWORK")
 	titleIcon:SetSize(18, 18)
@@ -1117,7 +1117,7 @@ function ns.ToggleOptionsWindow()
 end
 
 ---------------------------------------------------------------------------
--- Synced Blizzard Settings Panel (Esc > Options > AddOns > Dave Battle Text)
+-- Synced Blizzard Settings Panel (Esc > Options > AddOns > Dave's Battle Text)
 ---------------------------------------------------------------------------
 function ns.InitOptions()
 	if not (Settings and Settings.RegisterVerticalLayoutCategory) then return end
@@ -1133,7 +1133,7 @@ function ns.InitOptions()
 			"Full Battle Text Configuration",
 			"Open /dbt",
 			function() ns.OpenOptionsTab("fonts") end,
-			"Open the full Dave Battle Text window with live 20+ font showcase, lane settings, filters, alerts, and /dbt last fight summary.",
+			"Open the full Dave's Battle Text window with live 20+ font showcase, lane settings, filters, alerts, and /dbt last fight summary.",
 			false
 		))
 		Settings.RegisterInitializer(category, CreateSettingsButtonInitializer(
@@ -1156,7 +1156,7 @@ function ns.InitOptions()
 		end)
 	end
 
-	AddBool("enabled", "Enable Dave Battle Text", "Show scrolling combat text across Dave Battle Text lanes.", function() ns.SyncBlizzFCT(true) end)
+	AddBool("enabled", "Enable Dave's Battle Text", "Show scrolling combat text across Dave's Battle Text lanes.", function() ns.SyncBlizzFCT(true) end)
 	AddBool("showIcons", "Show skill icons beside text", "Display the spell or ability icon beside combat text (scales automatically with text size).", function()
 		if ns.RefreshEditDialog then ns.RefreshEditDialog() end
 		if ns.TestLane then ns.TestLane("outgoing") end
@@ -1164,7 +1164,7 @@ function ns.InitOptions()
 	AddBool("showPartyDamage", "Include party / group damage", "Off (default): in parties and raids, filter outgoing battle text to your active target and pet's target. On: include hits across focus and all visible enemy nameplates.", function()
 		if ns.RefreshEditDialog then ns.RefreshEditDialog() end
 	end)
-	AddBool("hideBlizzFCT", "Hide Blizzard default floating combat text", "Turn off stock Blizzard floating damage, heals, pet numbers, and self combat text while Dave Battle Text is active (restored automatically if unchecked or disabled).", function() ns.SyncBlizzFCT(true) end)
+	AddBool("hideBlizzFCT", "Hide Blizzard default floating combat text", "Turn off stock Blizzard floating damage, heals, pet numbers, and self combat text while Dave's Battle Text is active (restored automatically if unchecked or disabled).", function() ns.SyncBlizzFCT(true) end)
 	AddBool("showFightSummary", "Show end-of-fight DPS/healing summary", "Display total damage, DPS, and healing when combat ends.")
 
 	Settings.RegisterAddOnCategory(category)

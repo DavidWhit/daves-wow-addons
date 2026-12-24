@@ -36,7 +36,7 @@ function ns.InitOptions()
 			function()
 				if ns.OpenConfigUI then ns.OpenConfigUI() end
 			end,
-			"Open the Dave's Stance Bars window to pick which bars swap, assign backing pages, and save/edit per-stance skill layouts.",
+			"Open the Dave's Stance Bars window to save/restore Action Bar 1 layouts, pick which Bars 2-8 swap on stance change, and edit per-stance skills.",
 			false
 		))
 	end
@@ -81,7 +81,7 @@ function ns.InitOptions()
 	AddBool(
 		"autoLoadOnSpecChange",
 		"Auto-load saved skill layouts on Dual Spec switch",
-		"When switching between Primary and Secondary Spec out of combat, automatically restore that spec's saved stance layouts onto their backing pages.",
+		"When switching between Primary and Secondary Spec out of combat, automatically restore that spec's saved stance layouts (including Action Bar 1 if enabled) onto their action bar pages.",
 		true
 	)
 

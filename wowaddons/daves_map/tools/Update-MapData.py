@@ -1912,12 +1912,12 @@ def render_data_lua(
     pins: list[dict],
     zone_levels: dict[int, tuple[int, int]],
     zone_gathering: dict[int, dict[str, str]],
+    gather_clusters: dict[int, list[dict]],
     zone_dungeons: dict[int, list[dict]],
     reward_item_names: dict[int, str],
     boss_drops: dict[int, dict[str, list[int]]],
     dungeon_boe: dict[int, list[int]],
     item_meta: dict[int, tuple[int, int, int]],
-    world_drops: list[tuple[int, str, list[int], str, int]],
     stamp: str,
     ref: str,
     out_lua: str,
@@ -2028,7 +2028,6 @@ def render_data_lua(
             for k in range(0, len(flat), 2)
             if flat[k] in reward_item_names
         }
-        | {row[0] for row in world_drops if row[0] in reward_item_names}
     )
     for iid in used_iids:
         lines.append(f"  [{iid}] = {lua_str(reward_item_names[iid])},")
@@ -2053,9 +2052,14 @@ def render_data_lua(
         lines.append(f"  [{uimap}] = {{ " + ", ".join(fields) + " },")
     lines.append("},")
 
-    lines.append("worldDrops = {")
-    for iid, cat, zlist, src, rate10 in world_drops:
-        lines.append(f"  {{ {iid}, {lua_str(cat)}, {num_list(zlist)}, {lua_str(src)}, {rate10} }},")
+    lines.append("gatherClusters = {")
+    for uimap, clist in sorted(gather_clusters.items()):
+        lines.append(f"  [{uimap}] = {{")
+        for c in clist:
+            mats_lua = "{" + ",".join(lua_str(m) for m in c["m"]) + "}"
+            lobes_lua = "{" + ",".join(lua_num(v) for v in c["b"]) + "}"
+            lines.append(f"    {{ s = {lua_str(c['s'])}, n = {c['n']}, d = {c['d']}, m = {mats_lua}, b = {lobes_lua} }},")
+        lines.append("  },")
     lines.append("},")
 
     lines.append("dungeons = {")
@@ -2128,9 +2132,8 @@ def write_companion_meta(qdb_root: str, addon_dir: str, out_dir: str, ver_date: 
         "- [Questie/QuestieDB](https://github.com/Questie/QuestieDB) WoW: Forever dataset "
         "(including `data/Forever/`, `src/corrections/Forever/`, and `support/Forever/`) for quests, "
         "objectives, turn-ins, chains, townsfolk, rares, and WoW: Forever custom dungeon boss drops.\n"
-        "- [Hoizame/AtlasLootClassic](https://github.com/Hoizame/AtlasLootClassic) (`AtlasLootClassic_DungeonsAndRaids` & "
-        "`AtlasLootClassic_Collections`, GPLv2) for curated Classic Vanilla dungeon/raid boss loot, world bosses, "
-        "world epics, elemental invasions, Silithus Abyssal drops, and drop rates.\n\n"
+        "- [Hoizame/AtlasLootClassic](https://github.com/Hoizame/AtlasLootClassic) (`AtlasLootClassic_DungeonsAndRaids`, "
+        "GPLv2) for curated Classic Vanilla dungeon/raid boss & trash loot and drop rates.\n\n"
         "`daves_map` is an independent addon and is not affiliated with or endorsed by the Questie or AtlasLootClassic teams.\n\n"
         "---\n\n"
         + lic_body
@@ -2212,6 +2215,12 @@ def main(argv: list[str]) -> None:
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         import boss_loot
+        import gather_clusters as gc_mod
+
+        gather_clusters, gc_stats = gc_mod.build_gather_clusters(
+            objs, area_to_uimap, ORE_NODE_MAP, HERB_NODE_MAP,
+            ORE_TIER_ORDER, HERB_TIER_ORDER, CITY_MAPS, dict_to_list,
+        )
 
         boss_drops, boss_item_names, boss_stats = boss_loot.build_boss_drops(
             qdb_root, wowaddons_dir, npcs, objs, items, item_drops, dict_to_list, BAD_NAME_RX
@@ -2228,19 +2237,13 @@ def main(argv: list[str]) -> None:
 
         item_meta = boss_loot.build_item_meta(items, boss_drops, dungeon_boe)
 
-        world_drops, wd_item_names, wd_stats = boss_loot.build_world_drops(
-            qdb_root, npcs, items, item_drops, area_to_uimap, zone_levels, dict_to_list, BAD_NAME_RX
-        )
-        for iid, nm in wd_item_names.items():
-            reward_item_names.setdefault(iid, nm)
-
         now = datetime.now(timezone.utc)
         stamp = now.strftime("%Y-%m-%d %H:%M UTC")
         ver_date = now.strftime("%Y.%m.%d")
         os.makedirs(out_dir, exist_ok=True)
         render_data_lua(
-            pins, zone_levels, zone_gathering, zone_dungeons, reward_item_names,
-            boss_drops, dungeon_boe, item_meta, world_drops, stamp, args["Ref"], out_lua,
+            pins, zone_levels, zone_gathering, gather_clusters, zone_dungeons, reward_item_names,
+            boss_drops, dungeon_boe, item_meta, stamp, args["Ref"], out_lua,
         )
         write_companion_meta(qdb_root, addon_dir, out_dir, ver_date)
 
@@ -2262,9 +2265,8 @@ def main(argv: list[str]) -> None:
             f"{n0(stats['obj'])} objective links, {n0(stats['rare_with_drops'])} rares with notable loot, "
             f"{n0(stats['dungeons'])} dungeons/raids with {n0(stats['dungeon_quests'])} dungeon quests, "
             f"{n0(stats['gather_zones'])} zones with gathering tables, "
-            f"{n0(wd_stats['world_drops_total'])} known world drops "
-            f"(wb={wd_stats.get('wd_wb', 0)}, we={wd_stats.get('wd_we', 0)}, ev={wd_stats.get('wd_ev', 0)}, "
-            f"pet={wd_stats.get('wd_pet', 0)}, rec={wd_stats.get('wd_rec', 0)}, mat={wd_stats.get('wd_mat', 0)}), "
+            f"{n0(gc_stats['clusters'])} farming node clusters ({n0(gc_stats['lobes'])} painted lobes across {n0(gc_stats['zones'])} zones: "
+            f"m={gc_stats['m']}, h={gc_stats['h']}, f={gc_stats['f']}), "
             f"{n0(boss_stats['boss_loot_bosses'])}/{n0(boss_stats['boss_loot_total'])} dungeon bosses across "
             f"{n0(boss_stats['boss_loot_insts'])} instances with {n0(boss_stats['boss_loot_items'])} drops, "
             f"{n0(boe_stats['boe_items'])} dungeon BoE/trash drops across {n0(boe_stats['boe_insts'])} instances, "

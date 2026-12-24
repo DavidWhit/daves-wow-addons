@@ -1,4 +1,4 @@
-# Dave Battle Text (`daves_battletext`)
+# Dave's Battle Text (`daves_battletext`)
 
 Clean-room, ultra-optimized **WoW: Forever** (`Interface 16001`) scrolling battle text addon modeled after BattleText Forever and aligned with Dave's HUD look and feel — 20 curated non-serif built-in fonts (+ LibSharedMedia-3.0), 5 Edit Mode lanes, 6 zero-overlap motion styles (including `Left Arc` and `Right Arc`), configurable `Transition In` / `Transition Out` effects (or `Off`), smart rapid-hit merging, proc/vital alerts, and a `/dbt last` fight breakdown powered by `C_DamageMeter`.
 
@@ -15,7 +15,7 @@ Clean-room, ultra-optimized **WoW: Forever** (`Interface 16001`) scrolling battl
 ## Slash Commands
 
 ```text
-/dbt              open or close Dave Battle Text options (live font showcase & settings)
+/dbt              open or close Dave's Battle Text options (live font showcase & settings)
 /dbt fonts        open directly to the Fonts & Style typeface browser
 /dbt colors       open directly to the clickable Colors palette tab
 /dbt unlock       unlock all 5 lanes for dragging with magnetic snapping (/dbt lock to lock)
@@ -35,7 +35,7 @@ Clean-room, ultra-optimized **WoW: Forever** (`Interface 16001`) scrolling battl
 6. `Events.lua` — Forever-native secret-safe event router (`COMBAT_TEXT_UPDATE`, `UNIT_COMBAT`, unit-scoped health/power frames, `CHAT_MSG_*`, combat-guarded stock FCT toggle).
 7. `Summary.lua` — Out-of-combat `C_DamageMeter` snapshot + live fallback + `/dbt last` breakdown window.
 8. `EditMode.lua` — Attaches all 5 lanes to `ns.EditMode.Attach` & shared `ns.EditMode.CreateDialog` (with direct font cycling & `All Fonts...` launcher).
-9. `Options.lua` — Tabbed configuration window with live 2-column typeface font browser + synced `Esc > Options > AddOns > Dave Battle Text` page (with `Open /dbt`, `Run Test`, icon/filter/merge controls, and FCT toggles).
+9. `Options.lua` — Tabbed configuration window with live 2-column typeface font browser + synced `Esc > Options > AddOns > Dave's Battle Text` page (with `Open /dbt`, `Run Test`, icon/filter/merge controls, and FCT toggles).
 
 ## Install / Link (Development)
 

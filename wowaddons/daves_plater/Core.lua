@@ -5,8 +5,8 @@
 local ADDON, ns = ...
 
 ns.ADDON = ADDON
-ns.TITLE = "Dave Plater"
-ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "0.2.8"
+ns.TITLE = "Dave's Plater"
+ns.VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "0.2.9"
 
 ns.DEFAULTS = {
 	enabled = true,
@@ -501,7 +501,7 @@ function ns.ImportProfileString(raw)
 	if type(raw) ~= "string" then return false, "Empty import string." end
 	local clean = raw:gsub("^%s+", ""):gsub("%s+$", "")
 	if clean:sub(1, 4) ~= "DP2;" then
-		return false, "Invalid Dave Plater profile string (must start with DP2;)."
+		return false, "Invalid Dave's Plater profile string (must start with DP2;)."
 	end
 	local fresh = DeepCopy(ns.DEFAULTS)
 	local applied = 0

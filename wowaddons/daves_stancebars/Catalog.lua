@@ -1,6 +1,6 @@
 -- daves_stancebars / Catalog.lua
--- Pure domain metadata and side-effect-free live WoW queries for Blizzard Action Bars 2-8,
--- server action pages, cached character stances/forms, Dual Spec groups, and slot inspection.
+-- Pure domain metadata and side-effect-free live WoW queries for Blizzard Action Bars 1-8,
+-- native Action Bar 1 bonus pages, server action pages, cached stances/forms, Dual Spec, and slot inspection.
 
 local _, ns = ...
 
@@ -11,8 +11,21 @@ local RANDOM_MOUNT_ID = 268435455
 ns.PAGE_SLOT_COUNT = PAGE_SLOT_COUNT
 ns.RANDOM_MOUNT_ID = RANDOM_MOUNT_ID
 
--- Blizzard Action Bars 2 through 8 (Action Bar 1 already swaps natively via Blizzard bonus bars).
+-- Blizzard Action Bars 1 through 8.
+-- Action Bar 1 (isNativeMainBar = true) swaps natively via Blizzard's ActionBarController;
+-- daves_stancebars never overrides its actionpage attribute and only provides per-stance backup/restore.
 ns.BARS = {
+	{
+		index = 1,
+		name = "Action Bar 1",
+		shortName = "Bar 1",
+		desc = "Main Bar",
+		frameName = "MainActionBar",
+		buttonPrefix = "ActionButton",
+		defaultPage = 1,
+		proxyVar = nil,
+		isNativeMainBar = true,
+	},
 	{
 		index = 2,
 		name = "Action Bar 2",
@@ -115,7 +128,8 @@ end
 function ns.IsBlizzardBarShown(barIndex)
 	local bar = BARS_BY_INDEX[barIndex]
 	if not bar then return false end
-	if Settings and Settings.GetValue then
+	if bar.isNativeMainBar then return true end
+	if Settings and Settings.GetValue and bar.proxyVar then
 		local val = Settings.GetValue(bar.proxyVar)
 		if val ~= nil then
 			return val == true
@@ -175,10 +189,34 @@ local DEFAULT_FORM_NAMES = {
 	WARRIOR = "No Stance",
 }
 
+-- Verified Classic / WoW: Forever native Action Bar 1 bonus pages by stance spellID.
+-- Forms with variable or custom Forever bonus pages (e.g. Moonkin or new stances) are
+-- omitted here and learned automatically the first time the player shifts into them.
+local KNOWN_BAR1_SPELL_PAGES = {
+	-- Warrior stances
+	[2457] = 7,  -- Battle Stance
+	[71] = 8,    -- Defensive Stance
+	[2458] = 9,  -- Berserker Stance
+	-- Druid forms
+	[768] = 7,   -- Cat Form
+	[5487] = 9,  -- Bear Form
+	[9634] = 9,  -- Dire Bear Form
+	[1066] = 1,  -- Aquatic Form
+	[783] = 1,   -- Travel Form
+	-- Rogue stealth ranks
+	[1784] = 7,
+	[1785] = 7,
+	[1786] = 7,
+	[1787] = 7,
+	-- Priest Shadowform
+	[15473] = 7,
+}
+
 local cache = {
 	classFile = nil,
 	stances = nil,
 	namesById = {},
+	spellIdByForm = {},
 	stanceSig = "",
 	warriorHadZero = false,
 }
@@ -205,6 +243,7 @@ function ns.InvalidateStanceCache()
 	cache.stances = nil
 	cache.stanceSig = ""
 	table.wipe(cache.namesById)
+	table.wipe(cache.spellIdByForm)
 end
 
 local function RebuildStanceCache()
@@ -213,7 +252,9 @@ local function RebuildStanceCache()
 	local classFile = GetPlayerClassFile()
 	local out = {}
 	local namesById = cache.namesById
+	local spellIdByForm = cache.spellIdByForm
 	table.wipe(namesById)
+	table.wipe(spellIdByForm)
 
 	local formZeroName = (classFile and DEFAULT_FORM_NAMES[classFile]) or "Default / No Stance"
 	local formZero = {
@@ -253,13 +294,17 @@ local function RebuildStanceCache()
 		if not spellName or issecretvalue(spellName) or spellName == "" then
 			spellName = "Stance " .. i
 		end
+		local cleanSpellID = (spellID and not issecretvalue(spellID)) and spellID or nil
 		out[#out + 1] = {
 			id = i,
 			name = spellName,
 			icon = (icon and not issecretvalue(icon)) and icon or DEFAULT_STANCE_ICON,
-			spellID = (spellID and not issecretvalue(spellID)) and spellID or nil,
+			spellID = cleanSpellID,
 		}
 		namesById[i] = spellName
+		if cleanSpellID then
+			spellIdByForm[i] = cleanSpellID
+		end
 		sigParts[#sigParts + 1] = i .. ":" .. spellName
 	end
 
@@ -298,6 +343,106 @@ function ns.GetStanceName(stanceId)
 		return (classFile and DEFAULT_FORM_NAMES[classFile]) or "Default / No Stance"
 	end
 	return "Stance " .. tostring(stanceId)
+end
+
+function ns.GetStanceSpellID(stanceId)
+	if stanceId == 0 or stanceId == nil then return nil end
+	if not cache.stances then
+		RebuildStanceCache()
+	end
+	return cache.spellIdByForm[stanceId]
+end
+
+function ns.GetStanceKey(stanceId)
+	if stanceId == 0 then return "form:0" end
+	local spellID = ns.GetStanceSpellID(stanceId)
+	if spellID then
+		return "spell:" .. tostring(spellID)
+	end
+	if stanceId ~= nil then
+		return "form:" .. tostring(stanceId)
+	end
+	return nil
+end
+
+-- Pure live query of the server action page natively backing Action Bar 1 right now.
+-- Returns nil during temporary vehicle/override/temp-shapeshift bars or Druid Prowl stealth.
+function ns.GetCurrentBar1NativePage()
+	if C_ActionBar.HasVehicleActionBar()
+		or C_ActionBar.HasOverrideActionBar()
+		or C_ActionBar.HasTempShapeshiftActionBar() then
+		return nil
+	end
+	if C_ActionBar.HasBonusActionBar() then
+		-- Avoid overwriting Druid Cat Form's unstealthed page with a temporary Prowl bonus bar.
+		if GetPlayerClassFile() == "DRUID" and IsStealthed and IsStealthed() then
+			return nil
+		end
+		local bonusIdx = C_ActionBar.GetBonusBarIndex()
+		if type(bonusIdx) == "number" and bonusIdx >= 7 and bonusIdx <= 10 then
+			return bonusIdx
+		end
+		return nil
+	end
+	return 1
+end
+
+-- Pure read-only lookup of Blizzard's native Action Bar 1 server page for any stanceId.
+-- Returns a numeric page (1 or 7-10) when known, or nil until the player shifts into an unknown form once.
+function ns.GetBar1NativePage(stanceId)
+	if stanceId == nil then return nil end
+	if stanceId == 0 then return 1 end
+
+	if stanceId == ns.GetActiveStance() then
+		local live = ns.GetCurrentBar1NativePage()
+		if live then return live end
+	end
+
+	local learned = ns.db and ns.db.bar1Pages
+	if type(learned) == "table" then
+		local key = ns.GetStanceKey(stanceId)
+		local p = key and learned[key]
+		if type(p) == "number" and (p == 1 or (p >= 7 and p <= 10)) then
+			return p
+		end
+	end
+
+	local spellID = ns.GetStanceSpellID(stanceId)
+	if spellID and KNOWN_BAR1_SPELL_PAGES[spellID] then
+		return KNOWN_BAR1_SPELL_PAGES[spellID]
+	end
+
+	if GetPlayerClassFile() == "PALADIN" then
+		return 1
+	end
+
+	return nil
+end
+
+function ns.GetMainActionBarPage()
+	if C_ActionBar.GetActionBarPage then
+		local p = C_ActionBar.GetActionBarPage()
+		if type(p) == "number" and p >= 1 then return p end
+	end
+	return 1
+end
+
+function ns.BuildBar1PageSharingMap(stances)
+	local sharing = {}
+	if not stances then return sharing end
+	for i = 1, #stances do
+		local st = stances[i]
+		local page = ns.GetBar1NativePage(st.id)
+		if type(page) == "number" then
+			local list = sharing[page]
+			if not list then
+				list = {}
+				sharing[page] = list
+			end
+			list[#list + 1] = st
+		end
+	end
+	return sharing
 end
 
 ---------------------------------------------------------------------------
@@ -385,22 +530,24 @@ function ns.InspectActionSlot(slot)
 	return entry
 end
 
--- Helper to detect page collisions across all enabled bars in a spec profile.
+-- Helper to detect page collisions across all enabled MultiBars (2-8) in a spec profile.
 function ns.BuildPageUsageMap(profile)
 	local usage = {}
 	if not (profile and profile.bars) then return usage end
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
-		local cfg = profile.bars[bar.index]
-		if cfg and cfg.enabled and cfg.pages then
-			for stanceId, pageVal in pairs(cfg.pages) do
-				if type(pageVal) == "number" then
-					local list = usage[pageVal]
-					if not list then
-						list = {}
-						usage[pageVal] = list
+		if not bar.isNativeMainBar then
+			local cfg = profile.bars[bar.index]
+			if cfg and cfg.enabled and cfg.pages then
+				for stanceId, pageVal in pairs(cfg.pages) do
+					if type(pageVal) == "number" then
+						local list = usage[pageVal]
+						if not list then
+							list = {}
+							usage[pageVal] = list
+						end
+						list[#list + 1] = { barIndex = bar.index, stanceId = stanceId }
 					end
-					list[#list + 1] = { barIndex = bar.index, stanceId = stanceId }
 				end
 			end
 		end

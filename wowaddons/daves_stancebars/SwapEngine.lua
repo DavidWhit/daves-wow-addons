@@ -16,6 +16,7 @@ local state = {
 	pendingSpecLoad = nil,
 	slotWatchEnabled = false,
 	slotDirtyQueued = false,
+	bar1RecordQueued = false,
 	lastSpecGroup = nil,
 	specTimerSeq = 0,
 	lastForm = nil,
@@ -76,12 +77,14 @@ local function BindButtonRefs(driver)
 	local boundAny = false
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
-		driver:SetAttribute("def_" .. bar.index, bar.defaultPage)
-		for slotIdx = 1, PAGE_SLOT_COUNT do
-			local btn = _G[bar.buttonPrefix .. slotIdx]
-			if btn then
-				driver:SetFrameRef("b" .. bar.index .. "_" .. slotIdx, btn)
-				boundAny = true
+		if not bar.isNativeMainBar then
+			driver:SetAttribute("def_" .. bar.index, bar.defaultPage)
+			for slotIdx = 1, PAGE_SLOT_COUNT do
+				local btn = _G[bar.buttonPrefix .. slotIdx]
+				if btn then
+					driver:SetFrameRef("b" .. bar.index .. "_" .. slotIdx, btn)
+					boundAny = true
+				end
 			end
 		end
 	end
@@ -111,7 +114,10 @@ end
 
 local function ClearAllBarOverrides(driver)
 	for i = 1, #ns.BARS do
-		ClearBarOverride(driver, ns.BARS[i].index)
+		local bar = ns.BARS[i]
+		if not bar.isNativeMainBar then
+			ClearBarOverride(driver, bar.index)
+		end
 	end
 end
 
@@ -149,34 +155,36 @@ local function ApplyOocLayoutsForForm(formId)
 
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
-		local cfg = profile.bars[bar.index]
-		if cfg and cfg.enabled then
-			local assigned = ns.GetAssignedPage(specIdx, bar.index, formId)
-			if assigned == "ooc" then
-				-- Preserve the native defaultPage stance's live skills before an OOC stance overwrites it.
-				if state.oocOccupied[bar.index] == nil and prevForm ~= nil and prevForm ~= formId then
-					local prevAssigned = ns.GetAssignedPage(specIdx, bar.index, prevForm)
-					if prevAssigned == bar.defaultPage and not (cfg.layouts and cfg.layouts[prevForm]) then
-						ns.SaveBarStanceLayout(specIdx, bar.index, prevForm)
+		if not bar.isNativeMainBar then
+			local cfg = profile.bars[bar.index]
+			if cfg and cfg.enabled then
+				local assigned = ns.GetAssignedPage(specIdx, bar.index, formId)
+				if assigned == "ooc" then
+					-- Preserve the native defaultPage stance's live skills before an OOC stance overwrites it.
+					if state.oocOccupied[bar.index] == nil and prevForm ~= nil and prevForm ~= formId then
+						local prevAssigned = ns.GetAssignedPage(specIdx, bar.index, prevForm)
+						if prevAssigned == bar.defaultPage and not (cfg.layouts and cfg.layouts[prevForm]) then
+							ns.SaveBarStanceLayout(specIdx, bar.index, prevForm)
+						end
 					end
-				end
-				local layout = cfg.layouts and cfg.layouts[formId]
-				if layout then
-					local ok = ns.ApplyLayoutToPage(bar.defaultPage, layout)
-					if ok then
-						state.oocOccupied[bar.index] = formId
+					local layout = cfg.layouts and cfg.layouts[formId]
+					if layout then
+						local ok = ns.ApplyLayoutToPage(bar.defaultPage, layout)
+						if ok then
+							state.oocOccupied[bar.index] = formId
+						end
 					end
-				end
-			elseif state.oocOccupied[bar.index] ~= nil and assigned == bar.defaultPage then
-				-- Returning from an OOC stance to a stance backed by bar.defaultPage: restore its saved layout.
-				local layout = cfg.layouts and cfg.layouts[formId]
-				if layout then
-					local ok = ns.ApplyLayoutToPage(bar.defaultPage, layout)
-					if ok then
+				elseif state.oocOccupied[bar.index] ~= nil and assigned == bar.defaultPage then
+					-- Returning from an OOC stance to a stance backed by bar.defaultPage: restore its saved layout.
+					local layout = cfg.layouts and cfg.layouts[formId]
+					if layout then
+						local ok = ns.ApplyLayoutToPage(bar.defaultPage, layout)
+						if ok then
+							state.oocOccupied[bar.index] = nil
+						end
+					else
 						state.oocOccupied[bar.index] = nil
 					end
-				else
-					state.oocOccupied[bar.index] = nil
 				end
 			end
 		end
@@ -245,22 +253,24 @@ function ns.RebuildDriver()
 
 	for i = 1, #ns.BARS do
 		local bar = ns.BARS[i]
-		local cfg = profile.bars[bar.index]
-		if cfg and cfg.enabled then
-			anyEnabled = true
-			state.enabledBars[bar.index] = true
-			driver:SetAttribute("en_" .. bar.index, true)
-			for s = 0, maxForm do
-				local assigned = cfg.pages and cfg.pages[s]
-				if type(assigned) == "number" then
-					driver:SetAttribute("p_" .. bar.index .. "_" .. s, assigned)
-				else
-					driver:SetAttribute("p_" .. bar.index .. "_" .. s, bar.defaultPage)
+		if not bar.isNativeMainBar then
+			local cfg = profile.bars[bar.index]
+			if cfg and cfg.enabled then
+				anyEnabled = true
+				state.enabledBars[bar.index] = true
+				driver:SetAttribute("en_" .. bar.index, true)
+				for s = 0, maxForm do
+					local assigned = cfg.pages and cfg.pages[s]
+					if type(assigned) == "number" then
+						driver:SetAttribute("p_" .. bar.index .. "_" .. s, assigned)
+					else
+						driver:SetAttribute("p_" .. bar.index .. "_" .. s, bar.defaultPage)
+					end
 				end
+			else
+				state.oocOccupied[bar.index] = nil
+				ClearBarOverride(driver, bar.index)
 			end
-		else
-			state.oocOccupied[bar.index] = nil
-			ClearBarOverride(driver, bar.index)
 		end
 	end
 
@@ -306,6 +316,19 @@ local function ScheduleConfigSlotRefresh()
 	end)
 end
 
+local function ScheduleBar1PageRecord()
+	if state.bar1RecordQueued then return end
+	state.bar1RecordQueued = true
+	-- Defer one tick so same-frame UPDATE_SHAPESHIFT_FORM and UPDATE_BONUS_ACTIONBAR settle together.
+	C_Timer.After(0, function()
+		state.bar1RecordQueued = false
+		local changed = ns.RecordCurrentBar1NativePage and ns.RecordCurrentBar1NativePage()
+		if changed and ns.IsConfigUIShown and ns.IsConfigUIShown() and ns.RefreshConfigUI then
+			ns.RefreshConfigUI()
+		end
+	end)
+end
+
 local function HandleSpecChanged(seq)
 	if seq ~= state.specTimerSeq then return end
 	local newSpec = ns.GetActiveSpecGroup()
@@ -332,6 +355,8 @@ function ns.InitSwapEngine()
 	ns.events:RegisterEvent("PLAYER_ENTERING_WORLD")
 	ns.events:RegisterEvent("UPDATE_SHAPESHIFT_FORMS")
 	ns.events:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+	ns.events:RegisterEvent("UPDATE_BONUS_ACTIONBAR")
+	ns.events:RegisterEvent("ACTIONBAR_PAGE_CHANGED")
 	ns.events:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
 	ns.events:RegisterEvent("PLAYER_REGEN_ENABLED")
 	ns.events:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -340,21 +365,34 @@ end
 function ns.OnPlayerLogin()
 	state.lastSpecGroup = ns.GetActiveSpecGroup()
 	ns.InvalidateStanceCache()
+	ScheduleBar1PageRecord()
 end
 
 function ns:PLAYER_ENTERING_WORLD()
 	state.lastSpecGroup = ns.GetActiveSpecGroup()
 	ns.InvalidateStanceCache()
+	ScheduleBar1PageRecord()
 	ns.RebuildDriver()
 end
 
 function ns:UPDATE_SHAPESHIFT_FORMS()
 	ns.InvalidateStanceCache()
+	ScheduleBar1PageRecord()
 	ns.RebuildDriver()
 end
 
 function ns:UPDATE_SHAPESHIFT_FORM()
+	ScheduleBar1PageRecord()
 	ApplyOocLayoutsForForm(ns.GetActiveStance())
+	if ns.RefreshConfigUI then ns.RefreshConfigUI() end
+end
+
+function ns:UPDATE_BONUS_ACTIONBAR()
+	ScheduleBar1PageRecord()
+	if ns.RefreshConfigUI then ns.RefreshConfigUI() end
+end
+
+function ns:ACTIONBAR_PAGE_CHANGED()
 	if ns.RefreshConfigUI then ns.RefreshConfigUI() end
 end
 

@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Dave's Stance Bars
-## Notes: Per-character stance and Dual Spec action bar swapper with saved skill layouts for Blizzard action bars 2-8.
+## Notes: Per-character stance and Dual Spec action bar swapper (Bars 2-8) with per-stance save/restore layouts for Action Bars 1-8.
 ## Author: davidwhit5
-## Version: 0.1.2
+## Version: 0.1.3
 ## SavedVariablesPerCharacter: daves_stancebarsCharDB
 ## IconTexture: Interface\Icons\Ability_DualWield
 ## AddonCompartmentFunc: daves_stancebars_OnAddonCompartmentClick
